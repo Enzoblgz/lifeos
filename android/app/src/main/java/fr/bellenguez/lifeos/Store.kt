@@ -95,13 +95,43 @@ object Store {
         val out = JSONArray()
         events().forEach {
             if (it.optLong("id") == id) {
-                out.put(
-                    JSONObject().put("id", id)
-                        .put("d", date).put("t", time).put("n", name).put("nn", nn).put("rec", rec)
-                )
-            } else out.put(it)
+                // mutation en place : les champs annexes (exd = occurrences exclues…)
+                // survivent à l'édition
+                it.put("d", date).put("t", time).put("n", name).put("nn", nn).put("rec", rec)
+            }
+            out.put(it)
         }
         putRaw("events", out.toString())
+    }
+
+    /**
+     * Exclut UNE occurrence d'une série récurrente (édition ou suppression
+     * « cet événement uniquement », façon Google Calendar). La série continue,
+     * ce jour-là il ne se passe rien. Champ `exd` : liste de dates "yyyy-MM-dd".
+     */
+    fun excludeOccurrence(id: Long, date: String) {
+        val out = JSONArray()
+        events().forEach {
+            if (it.optLong("id") == id) {
+                val exd = it.optJSONArray("exd") ?: JSONArray()
+                val already = (0 until exd.length()).any { i -> exd.getString(i) == date }
+                if (!already) exd.put(date)
+                it.put("exd", exd)
+            }
+            out.put(it)
+        }
+        putRaw("events", out.toString())
+        setCheck(id, false) // l'occurrence du jour disparaît : sa coche aussi
+    }
+
+    /**
+     * Détache UNE occurrence d'une série : la série est trouée ce jour-là et un
+     * événement unique (nouvel id) prend sa place avec les valeurs modifiées.
+     * C'est le « Modifier cet événement uniquement » de Google Calendar.
+     */
+    fun detachOccurrence(id: Long, date: String, time: String, name: String, nn: Boolean) {
+        excludeOccurrence(id, date)
+        addEvent(date, time, name, nn, "none")
     }
 
     fun removeEvent(id: Long) {
@@ -195,14 +225,25 @@ object Store {
         return changed
     }
 
-    /** Reporte un événement d'aujourd'hui à demain (événement unique seulement). */
+    /**
+     * Reconduit un événement d'aujourd'hui à demain.
+     * - unique : l'événement est simplement déplacé
+     * - récurrent : l'occurrence du jour est exclue de la série (exd) et une copie
+     *   unique est créée demain — la série, elle, ne bouge pas
+     * (Reconduire un NN remet le streak à zéro — géré par l'appelant, avec confirmation.)
+     */
     fun postponeEventToTomorrow(id: Long) {
         val e = events().find { it.optLong("id") == id } ?: return
-        updateEvent(
-            id, dateKey(1), e.optString("t"), e.optString("n"),
-            e.optBoolean("nn"), e.optString("rec", "none")
-        )
-        setCheck(id, false) // sa coche éventuelle ne doit pas rester sur aujourd'hui
+        if (e.optString("rec", "none") == "none") {
+            updateEvent(
+                id, dateKey(1), e.optString("t"), e.optString("n"),
+                e.optBoolean("nn"), "none"
+            )
+            setCheck(id, false) // sa coche éventuelle ne doit pas rester sur aujourd'hui
+        } else {
+            excludeOccurrence(id, dateKey(0))
+            addEvent(dateKey(1), e.optString("t"), e.optString("n"), e.optBoolean("nn"), "none")
+        }
     }
 
     // ----- Focus (local à l'appareil) -----
@@ -236,6 +277,17 @@ object Store {
         val s = whitelist().toMutableSet()
         if (!s.remove(pkg)) s.add(pkg)
         sp.edit().putStringSet("wl_apps", s).apply()
+    }
+
+    // ----- Calendriers du téléphone repris dans le PLAN (local à l'appareil) -----
+    // On stocke les ids de calendrier choisis. Rien n'est copié : les événements sont
+    // relus à chaque affichage depuis le fournisseur Android (cf. CalSync).
+    fun syncedCalendars(): Set<String> = sp.getStringSet("cal_sync", emptySet())!!
+
+    fun toggleCalendar(id: String) {
+        val s = syncedCalendars().toMutableSet()
+        if (!s.remove(id)) s.add(id)
+        sp.edit().putStringSet("cal_sync", s).apply()
     }
 
     /** App désinstallée : on efface toute trace (épingle, dossier, focus, horloge). */

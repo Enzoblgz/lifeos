@@ -8,6 +8,9 @@
         tools:ignore="QueryAllPackagesPermission" />
     <!-- Mémos vocaux des notes -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Calendriers du téléphone (Google Agenda, Samsung, Outlook…) repris dans le PLAN.
+         Lecture seule : LifeOS ne modifie jamais un calendrier externe. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <!-- Désinstaller une app depuis le launcher (l'utilisateur confirme) -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

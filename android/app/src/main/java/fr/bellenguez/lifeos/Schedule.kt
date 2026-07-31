@@ -113,8 +113,14 @@ object Schedule {
         }
     }
 
-    /** Un événement a-t-il lieu le jour donné ? Gère la récurrence (daily/weekly/monthly). */
+    /**
+     * Un événement a-t-il lieu le jour donné ? Gère la récurrence (daily/weekly/monthly)
+     * et les occurrences exclues (`exd` : édition/suppression « cet événement uniquement »).
+     */
     fun eventOccursOn(e: JSONObject, key: String): Boolean {
+        e.optJSONArray("exd")?.let { ex ->
+            for (i in 0 until ex.length()) if (ex.optString(i) == key) return false
+        }
         val d = e.optString("d")
         if (d == key) return true
         val rec = e.optString("rec")
