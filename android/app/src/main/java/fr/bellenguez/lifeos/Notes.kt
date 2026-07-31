@@ -75,12 +75,12 @@ private const val TRASH_MS = TRASH_DAYS * 24L * 3600_000L
 
 object NoteStore {
 
-    private fun read(key: String): MutableList<JSONObject> = try {
+    internal fun read(key: String): MutableList<JSONObject> = try {
         val arr = JSONArray(Store.rawString(key) ?: "[]")
         (0 until arr.length()).map { arr.getJSONObject(it) }.toMutableList()
     } catch (e: Exception) { mutableListOf() }
 
-    private fun write(key: String, list: List<JSONObject>) {
+    internal fun write(key: String, list: List<JSONObject>) {
         val arr = JSONArray()
         list.forEach { arr.put(it) }
         Store.putRaw(key, arr.toString())
@@ -631,8 +631,8 @@ private fun NoteCard(
         // aperçu : première image ou dessin de la note
         att.firstOrNull { it.optString("t") == ATT_IMG || it.optString("t") == ATT_DRW }
             ?.let { a ->
-                AttachmentView(
-                    a.optString("t"), a.optString("u"), grayscale = true,
+                RemoteAttachmentView(
+                    a, grayscale = true,
                     modifier = Modifier.heightIn(max = 110.dp)
                 )
                 Spacer(Modifier.height(6.dp))
@@ -726,6 +726,8 @@ private fun NoteEditor(id: Long, startAction: String, onClose: () -> Unit, onCha
         noteId = NoteStore.upsert(noteId, title, body, att, items, pin)
         saved = true
         onChange()
+        // la photo qu'on vient de prendre part vers le bucket sans bloquer la frappe
+        Thread { runCatching { MediaSync.pushPending(ctx) } }.start()
     }
 
     fun addAttachment(type: String, uri: String) {
@@ -909,7 +911,7 @@ private fun NoteEditor(id: Long, startAction: String, onClose: () -> Unit, onCha
             att.forEachIndexed { i, a ->
                 Spacer(Modifier.height(10.dp))
                 Column(Modifier.fillMaxWidth().border(1.dp, Bw.G2)) {
-                    AttachmentView(a.optString("t"), a.optString("u"))
+                    RemoteAttachmentView(a)
                     Text(
                         "RETIRER",
                         color = Bw.G4, fontSize = 9.sp, letterSpacing = 2.sp,

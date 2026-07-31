@@ -55,6 +55,10 @@
   .alert{font-size:9px;letter-spacing:2px;border:1px solid var(--white);padding:1px 5px;font-weight:700}
   .st{font-size:9px;letter-spacing:2px;color:var(--g4);font-weight:700}
   .proj .next{font-size:13px;color:var(--g5);margin-top:6px}
+  /* Pièces jointes des notes : jamais plus larges que la carte, filtre N&B comme sur le tel */
+  .att{max-width:100%;display:block;border:1px solid var(--g2)}
+  img.att,video.att{filter:grayscale(1)}
+  audio.att{width:100%;filter:none;border:none}
   .why-item{margin:12px 20px;border:1px solid var(--g2)}
   .why-item .txt{padding:14px;font-size:15px;line-height:1.55;white-space:pre-wrap}
   .why-item .del{width:100%;background:none;border:none;border-top:1px solid var(--g2);color:var(--g4);
@@ -385,15 +389,44 @@ function delEvent(id){
 const TRASH_DAYS=30;
 function notes(){try{return JSON.parse(state.notes||"[]")}catch(e){return []}}
 function trash(){try{return JSON.parse(state.notes_trash||"[]")}catch(e){return []}}
+/* ===== Pièces jointes =====
+   Le bucket `media` est privé : on ne peut pas pointer une URL en dur, il faut une URL
+   signée, valable une heure. On la demande une seule fois par fichier (cache), et on
+   remplit les balises après le rendu — la liste des notes s'affiche sans attendre le
+   réseau. Une pièce jointe sans clé `k` est un média encore local au téléphone. */
+const _sig=new Map();
+async function signedUrl(key){
+  if(_sig.has(key))return _sig.get(key);
+  const {data,error}=await sb.storage.from("media").createSignedUrl(key,3600);
+  const u=(error||!data)?null:data.signedUrl;
+  _sig.set(key,u);
+  return u;
+}
 function attLabel(n){
-  const a=n.att||[];if(!a.length)return "";
-  const c={};a.forEach(x=>c[x.t]=(c[x.t]||0)+1);
-  const parts=[];
-  if(c.img)parts.push(c.img+" image");
-  if(c.vid)parts.push(c.vid+" vidéo");
-  if(c.aud)parts.push(c.aud+" audio");
-  if(c.drw)parts.push(c.drw+" dessin");
-  return `<div class="label" style="margin-top:8px">📎 ${parts.join(" · ")} — sur le téléphone</div>`;
+  const all=n.att||[];if(!all.length)return "";
+  const up=all.filter(x=>x&&x.k);
+  const pending=all.length-up.length;
+  const tags=up.map(x=>{
+    const k=esc(x.k);
+    if(x.t==="img"||x.t==="drw")return `<img class="att" data-k="${k}" loading="lazy">`;
+    if(x.t==="vid")return `<video class="att" data-k="${k}" controls preload="metadata"></video>`;
+    if(x.t==="aud")return `<audio class="att" data-k="${k}" controls preload="none"></audio>`;
+    return "";
+  }).join("");
+  const note=pending
+    ? `<div class="label" style="margin-top:8px">📎 ${pending} média encore sur le téléphone</div>`
+    : "";
+  return (tags?`<div style="margin-top:8px;display:grid;gap:8px">${tags}</div>`:"")+note;
+}
+/* Remplit les src après coup ; relancé à chaque rendu des notes. */
+async function fillMedia(){
+  const els=document.querySelectorAll(".att[data-k]");
+  for(const el of els){
+    const u=await signedUrl(el.dataset.k);
+    if(u){el.src=u;el.removeAttribute("data-k")}
+    else{el.replaceWith(Object.assign(document.createElement("div"),
+      {className:"label",textContent:"📎 média illisible"}))}
+  }
 }
 function renderNotes(){
   const ns=notes().slice().sort((a,b)=>(b.ts||0)-(a.ts||0));
@@ -425,6 +458,7 @@ function renderNotes(){
         </div>`;
       }).join("")||`<div class="note">Corbeille vide.</div>`}
     </div>`;
+  fillMedia();
 }
 function addNote(){
   const title=document.getElementById("ntTitle").value.trim();

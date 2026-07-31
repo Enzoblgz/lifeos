@@ -48,6 +48,16 @@ import java.util.Locale
 
 private val FR_DAYS = listOf("L", "M", "M", "J", "V", "S", "D")
 
+/** Colonne des heures : assez large pour "6h30–7h25" sans couper le nombre en deux. */
+private val TIME_COL = 74.dp
+
+/** Une ligne de la journée : soit un bloc LifeOS (`own`), soit un rendez-vous externe. */
+private class DayRow(
+    val at: Int,
+    val own: org.json.JSONObject? = null,
+    val ext: CalSync.Ext? = null
+)
+
 private fun keyOf(cal: Calendar): String =
     SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
 
@@ -92,9 +102,10 @@ fun PlanCalScreen(onChange: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var calVersion by remember { mutableIntStateOf(0) }
     var calGranted by remember { mutableStateOf(CalSync.granted(ctx)) }
+    var calPickerOpen by remember { mutableStateOf(false) }
     val askCalendar = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-    ) { ok -> calGranted = ok; calVersion++ }
+    ) { ok -> calGranted = ok; calVersion++; if (ok) calPickerOpen = true }
     val phoneCals = remember(calGranted, calVersion) { CalSync.calendars(ctx) }
     val syncedCals = remember(calGranted, calVersion) { Store.syncedCalendars() }
     val extEvents = remember(calGranted, calVersion, selected) { CalSync.on(ctx, selected) }
@@ -114,6 +125,18 @@ fun PlanCalScreen(onChange: () -> Unit) {
     val dayEvents = events
         .filter { Schedule.eventOccursOn(it, selected) }
         .sortedBy { it.optString("t") }
+
+    /* Une seule journée, une seule liste : les blocs LifeOS et les rendez-vous des
+       calendriers du téléphone sont fondus et triés à l'heure. Les afficher en deux
+       paquets donnait un 6h30 Google sous un 22h LifeOS — illisible. */
+    val dayRows = remember(dayEvents, extEvents) {
+        (dayEvents.map { e ->
+            val t = e.optString("t")
+            DayRow(if (t.isBlank()) Int.MAX_VALUE else Schedule.parseRange(t).first, own = e)
+        } + extEvents.map { x ->
+            DayRow(x.startMin, ext = x)
+        }).sortedBy { it.at }
+    }
 
     /* ----- Portée d'une modification sur un événement récurrent (plein écran) ----- */
     scopeAsk?.let { (id, action) ->
@@ -168,8 +191,8 @@ fun PlanCalScreen(onChange: () -> Unit) {
 
     // Appui long sur un événement → le formulaire doit venir sous les yeux, pas rester
     // sous le clavier. (Le clavier lui-même est géré par `imePadding()` sur la section.)
-    // Index du formulaire : grille + intitulé + événements LifeOS + rendez-vous externes.
-    val formIndex = 2 + dayEvents.size + extEvents.size
+    // Index du formulaire : grille + intitulé + la liste fondue du jour.
+    val formIndex = 2 + dayRows.size
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     androidx.compose.runtime.LaunchedEffect(editingEvent) {
         if (editingEvent != null) listState.animateScrollToItem(formIndex)
@@ -265,7 +288,34 @@ fun PlanCalScreen(onChange: () -> Unit) {
                 Label("Événements du ${frDate(selected)} — appui long pour éditer", color = Bw.White)
                 Spacer(Modifier.height(4.dp))
             }
-            items(dayEvents) { e ->
+            items(dayRows) { row ->
+                if (row.own == null) {
+                    /* ----- Rendez-vous d'un calendrier du téléphone -----
+                       Lecture seule : ni cochable, ni éditable, ni supprimable ici. */
+                    val x = row.ext!!
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (x.allDay) "JOUR" else x.time,
+                            color = Bw.G4, fontSize = 10.sp, maxLines = 1,
+                            modifier = Modifier.width(TIME_COL)
+                        )
+                        Text(
+                            x.title.uppercase(),
+                            color = Bw.G5, fontSize = 13.sp, fontWeight = FontWeight.Normal,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            x.calendar.take(12).uppercase(),
+                            color = Bw.G4, fontSize = 8.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.border(1.dp, Bw.G3).padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
+                    return@items
+                }
+                val e = row.own
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -286,7 +336,10 @@ fun PlanCalScreen(onChange: () -> Unit) {
                         .padding(vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(e.optString("t"), color = Bw.G4, fontSize = 11.sp, modifier = Modifier.width(54.dp))
+                    Text(
+                        e.optString("t"), color = Bw.G4, fontSize = 10.sp, maxLines = 1,
+                        modifier = Modifier.width(TIME_COL)
+                    )
                     Text(
                         e.optString("n").uppercase(),
                         color = Bw.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
@@ -314,30 +367,6 @@ fun PlanCalScreen(onChange: () -> Unit) {
                     )
                 }
             }
-            /* ----- Rendez-vous venus des calendriers du téléphone -----
-               Lecture seule : ni cochables, ni éditables, ni supprimables ici. */
-            items(extEvents) { e ->
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        if (e.allDay) "JOUR" else e.time,
-                        color = Bw.G4, fontSize = 11.sp, modifier = Modifier.width(54.dp)
-                    )
-                    Text(
-                        e.title.uppercase(),
-                        color = Bw.G5, fontSize = 13.sp, fontWeight = FontWeight.Normal,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        e.calendar.take(12).uppercase(),
-                        color = Bw.G4, fontSize = 8.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.border(1.dp, Bw.G3).padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                }
-            }
-
             item {
                 Spacer(Modifier.height(6.dp))
                 Column(Modifier.bringIntoViewRequester(bringForm)) {
@@ -424,6 +453,20 @@ fun PlanCalScreen(onChange: () -> Unit) {
                         "Aucun calendrier sur ce téléphone.",
                         color = Bw.G4, fontSize = 12.sp
                     )
+                } else if (!calPickerOpen) {
+                    /* Replié : la liste complète des calendriers du téléphone est longue
+                       et ne sert qu'une fois. On n'affiche que le bouton + un rappel. */
+                    val n = phoneCals.count { it.id in syncedCals }
+                    Text(
+                        if (n == 0) "Aucun calendrier externe affiché pour l'instant."
+                        else "$n calendrier${if (n > 1) "s" else ""} affiché${if (n > 1) "s" else ""} dans le PLAN.",
+                        color = Bw.G4, fontSize = 12.sp, lineHeight = 18.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    BwButton(
+                        "Ajouter des calendriers externes pour les voir ici (lecture seule)",
+                        ghost = n > 0
+                    ) { calPickerOpen = true }
                 } else {
                     Text(
                         "Coche ceux dont les rendez-vous doivent apparaître ci-dessus.",
@@ -452,6 +495,8 @@ fun PlanCalScreen(onChange: () -> Unit) {
                             }
                         }
                     }
+                    Spacer(Modifier.height(12.dp))
+                    BwButton("Confirmer") { calPickerOpen = false }
                 }
                 Spacer(Modifier.height(40.dp))
             }

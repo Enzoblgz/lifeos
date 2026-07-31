@@ -279,15 +279,27 @@ object Store {
         sp.edit().putStringSet("wl_apps", s).apply()
     }
 
-    // ----- Calendriers du téléphone repris dans le PLAN (local à l'appareil) -----
+    // ----- Calendriers du téléphone repris dans le PLAN -----
     // On stocke les ids de calendrier choisis. Rien n'est copié : les événements sont
     // relus à chaque affichage depuis le fournisseur Android (cf. CalSync).
-    fun syncedCalendars(): Set<String> = sp.getStringSet("cal_sync", emptySet())!!
+    // ⚠️ Clé en `wl_` (liste blanche) donc NON synchronisée : un id de calendrier ne vaut
+    // que sur CE téléphone — l'envoyer à Supabase cocherait des calendriers au hasard
+    // sur un autre appareil.
+    fun syncedCalendars(): Set<String> = sp.getStringSet("wl_calendars", emptySet())!!
 
     fun toggleCalendar(id: String) {
         val s = syncedCalendars().toMutableSet()
         if (!s.remove(id)) s.add(id)
-        sp.edit().putStringSet("cal_sync", s).apply()
+        sp.edit().putStringSet("wl_calendars", s).apply()
+    }
+
+    /** Reprend les cases cochées sous l'ancienne clé synchronisée, puis l'efface. */
+    fun migrateCalendarKey() {
+        val old = sp.getStringSet("cal_sync", null) ?: return
+        if (sp.getStringSet("wl_calendars", null) == null) {
+            sp.edit().putStringSet("wl_calendars", old.toSet()).apply()
+        }
+        sp.edit().remove("cal_sync").apply()
     }
 
     /** App désinstallée : on efface toute trace (épingle, dossier, focus, horloge). */

@@ -120,6 +120,10 @@ class LauncherActivity : ComponentActivity() {
                 addDataScheme("package")
             }
         )
+        Store.migrateCalendarKey()       // `cal_sync` (synchronisée à tort) → `wl_calendars`
+        // Les pièces jointes d'avant la v4.1 n'ont pas de clé distante : on les téléverse
+        // en tâche de fond, une fois, sans rien demander. Silencieux si hors ligne.
+        Thread { runCatching { MediaSync.pushPending(this) } }.start()
         // migration : l'app Anki épinglée est remplacée par un vrai widget
         if (Store.rawString("anki_widget_migration") == null) {
             Store.removePinnedApp("com.ichi2.anki")
@@ -1045,7 +1049,8 @@ private fun LauncherScreen() {
                 dataVersion++; pushAsync()
             }
             Column(
-                Modifier.fillMaxSize().background(Bw.Black).padding(28.dp),
+                Modifier.fillMaxSize().background(Bw.Black)
+                    .windowInsetsPadding(WindowInsets.systemBars).padding(28.dp),
                 verticalArrangement = Arrangement.Center
             ) {
                 Label(b.time)
@@ -1100,7 +1105,7 @@ private fun LauncherScreen() {
 
     /* ----- Overlay : raccourci de l'horloge ----- */
     if (showClockPicker) {
-        Column(Modifier.fillMaxSize().background(Bw.Black).padding(24.dp)) {
+        Column(Modifier.fillMaxSize().background(Bw.Black).windowInsetsPadding(WindowInsets.systemBars).padding(24.dp)) {
             Spacer(Modifier.height(30.dp))
             Label("Raccourci de l'horloge — quelle app ouvrir ?", color = Bw.White)
             Spacer(Modifier.height(10.dp))
@@ -1133,7 +1138,7 @@ private fun LauncherScreen() {
                 .filter { filter == null || it.provider.packageName == filter }
                 .sortedBy { it.loadLabel(pm).lowercase() }
         }
-        Column(Modifier.fillMaxSize().background(Bw.Black).padding(24.dp)) {
+        Column(Modifier.fillMaxSize().background(Bw.Black).windowInsetsPadding(WindowInsets.systemBars).padding(24.dp)) {
             Spacer(Modifier.height(30.dp))
             Label(
                 if (filter == null) "Choisir un widget"
@@ -1211,10 +1216,16 @@ private fun LauncherScreen() {
     menuFor?.let { pkg ->
         val shortcuts = remember(pkg) { shortcutsOf(ctx, pkg) }
         val system = remember(pkg) { isSystemApp(ctx, pkg) }
+        // On arrive ici par un appui long depuis la liste des apps, où le clavier de
+        // recherche est souvent encore ouvert : il masquerait les actions. On le referme.
+        val focus = androidx.compose.ui.platform.LocalFocusManager.current
+        LaunchedEffect(pkg) { focus.clearFocus(force = true) }
         Column(
             Modifier
                 .fillMaxSize()
                 .background(Bw.Black)
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .imePadding()
                 .verticalScroll(androidx.compose.foundation.rememberScrollState())
                 .padding(28.dp),
             verticalArrangement = Arrangement.Center
@@ -1280,7 +1291,7 @@ private fun LauncherScreen() {
     /* ----- Overlay : raccourcis d'une app (appui long façon Android) ----- */
     shortcutsFor?.let { pkg ->
         val shortcuts = remember(pkg) { shortcutsOf(ctx, pkg) }
-        Column(Modifier.fillMaxSize().background(Bw.Black).padding(24.dp)) {
+        Column(Modifier.fillMaxSize().background(Bw.Black).windowInsetsPadding(WindowInsets.systemBars).padding(24.dp)) {
             Spacer(Modifier.height(30.dp))
             Label("Raccourcis — ${(labelOf[pkg] ?: pkg).lowercase()}", color = Bw.White)
             Spacer(Modifier.height(10.dp))

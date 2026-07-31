@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -95,6 +97,47 @@ fun deleteOwnedMedia(ctx: Context, uri: String) {
 }
 
 /* ===== Rendu d'une pièce jointe ===== */
+
+/**
+ * Pièce jointe résolue : fichier local s'il est là, sinon rapatrié du bucket Supabase.
+ * La résolution (qui peut faire un appel réseau) part sur un fil d'arrière-plan — l'UI
+ * affiche un cadre discret en attendant, jamais un écran figé.
+ */
+@Composable
+fun RemoteAttachmentView(
+    att: org.json.JSONObject,
+    grayscale: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val ctx = LocalContext.current
+    val type = att.optString("t")
+    val local = att.optString("u")
+    val key = att.optString("k")
+    // le local s'affiche tout de suite ; on ne bascule que s'il est illisible
+    var uri by remember(local, key) { mutableStateOf(local.ifBlank { null }) }
+    var missing by remember(local, key) { mutableStateOf(false) }
+
+    LaunchedEffect(local, key) {
+        val resolved = withContext(Dispatchers.IO) { MediaSync.displayUri(ctx, att) }
+        if (resolved == null) missing = true else { uri = resolved; missing = false }
+    }
+
+    when {
+        missing || uri == null -> Box(
+            modifier
+                .fillMaxWidth()
+                .height(96.dp)
+                .border(1.dp, Bw.G2),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                if (key.isBlank()) "MÉDIA INDISPONIBLE" else "MÉDIA — HORS LIGNE",
+                color = Bw.G4, fontSize = 9.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold
+            )
+        }
+        else -> AttachmentView(type, uri!!, grayscale, modifier)
+    }
+}
 
 @Composable
 fun AttachmentView(type: String, uri: String, grayscale: Boolean = false, modifier: Modifier = Modifier) {
