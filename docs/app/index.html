@@ -39,22 +39,16 @@
   .block.done .name{color:var(--g4);text-decoration:line-through}
   .nn{font-size:9px;letter-spacing:2px;color:var(--white);border:1px solid var(--white);padding:1px 5px;font-weight:700}
   .hat{font-size:9px;letter-spacing:2px;color:var(--g4);font-weight:700;text-transform:uppercase}
-  .goal{padding:16px 20px;border-bottom:1px solid var(--g1)}
-  .goal .top{display:flex;justify-content:space-between;margin-bottom:8px;font-size:13px}
-  .goal .top b{text-transform:uppercase;letter-spacing:1px}
-  .goal .q{color:var(--g5);font-variant-numeric:tabular-nums}
   .pbar{height:2px;background:var(--g2)}
   .pbar div{height:2px;background:var(--white)}
   .row{display:flex;gap:8px;align-items:center;margin-top:10px}
   .stepper{width:40px;height:30px;background:none;border:1px solid var(--g3);color:var(--white);
     font-size:15px;cursor:pointer}
   .hint{font-size:10px;color:var(--g4);letter-spacing:1px}
-  .proj{padding:16px 20px;border-bottom:1px solid var(--g1)}
-  .proj .h{display:flex;justify-content:space-between}
-  .proj .h b{font-size:14px;text-transform:uppercase;letter-spacing:1px}
-  .alert{font-size:9px;letter-spacing:2px;border:1px solid var(--white);padding:1px 5px;font-weight:700}
-  .st{font-size:9px;letter-spacing:2px;color:var(--g4);font-weight:700}
-  .proj .next{font-size:13px;color:var(--g5);margin-top:6px}
+  /* Événement en cours d'édition + feuille de portée (récurrence) */
+  .block.editing{border-left:2px solid var(--white);background:var(--g1)}
+  .scope{position:fixed;inset:0;background:rgba(0,0,0,.94);z-index:60;display:flex;
+    flex-direction:column;justify-content:center;max-width:680px;margin:0 auto}
   /* Pièces jointes des notes : jamais plus larges que la carte, filtre N&B comme sur le tel */
   .att{max-width:100%;display:block;border:1px solid var(--g2)}
   img.att,video.att{filter:grayscale(1)}
@@ -65,17 +59,6 @@
     font-size:9px;letter-spacing:2px;text-transform:uppercase;padding:8px;cursor:pointer}
   .streak-hero{text-align:center;padding:50px 20px 24px}
   .streak-hero .n{font-size:100px;font-weight:900;line-height:1}
-  .edit-day{margin:14px 20px;border:1px solid var(--g2)}
-  .edit-day h4{padding:12px 14px;font-size:11px;letter-spacing:3px;color:var(--g5);border-bottom:1px solid var(--g2)}
-  .edit-row{display:flex;gap:6px;padding:8px 14px;align-items:center;border-bottom:1px solid var(--g1)}
-  .edit-row input{padding:7px;font-size:12px}
-  .edit-row .i-t{width:120px}.edit-row .i-n{flex:1}.edit-row .i-c{width:110px}
-  .edit-row .nn-toggle,.edit-row .x{cursor:pointer;font-size:10px;font-weight:700;letter-spacing:1px;
-    padding:6px;border:1px solid var(--g3);color:var(--g4);background:none}
-  .edit-row .nn-toggle.on{border-color:var(--white);color:var(--white)}
-  .add-row{display:block;width:calc(100% - 28px);margin:10px 14px;background:none;border:1px dashed var(--g3);
-    color:var(--g4);padding:9px;font-size:10px;letter-spacing:2px;cursor:pointer;text-transform:uppercase}
-  .savebar{position:sticky;bottom:0;padding:12px 20px;background:var(--black);border-top:1px solid var(--g2)}
   .note{padding:14px 20px;font-size:12px;color:var(--g4);line-height:1.6}
   #login,#reset{max-width:380px;margin:12vh auto 0;padding:20px}
   #login h1,#reset h1{font-size:28px;font-weight:900;letter-spacing:8px;text-align:center}
@@ -124,10 +107,7 @@
   <div class="view" id="v-now"></div>
   <div class="view" id="v-agenda"></div>
   <div class="view" id="v-notes"></div>
-  <div class="view" id="v-week"></div>
-  <div class="view" id="v-projects"></div>
   <div class="view" id="v-why"></div>
-  <div class="view" id="v-edit"></div>
   <div class="view" id="v-streak"></div>
 </div>
 
@@ -139,9 +119,6 @@ const SUPA_ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIs
 const sb = supabase.createClient(SUPA_URL, SUPA_ANON);
 
 /* ================= DÉFAUTS : rien. C'est l'utilisateur qui planifie tout. ================= */
-const DEF_SCHEDULE = {weekday:[],saturday:[],sunday:[]};
-const DEF_GOALS = [];
-const DEF_PROJECTS = [];
 
 /* ================= ÉTAT (même forme que l'export Android) ================= */
 let state = {};
@@ -152,13 +129,8 @@ const pad = x => String(x).padStart(2,"0");
 function dateKey(offset=0){const d=new Date();d.setDate(d.getDate()+offset);
   return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`}
 function dayKey(){return dateKey(0)}
-function weekKey(){const d=new Date();d.setDate(d.getDate()-((d.getDay()+6)%7));
-  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`}
 
-function schedule(){try{return state.schedule?JSON.parse(state.schedule):DEF_SCHEDULE}catch(e){return DEF_SCHEDULE}}
 function events(){try{return JSON.parse(state.events||"[]")}catch(e){return []}}
-function goalsDef(){try{return state.goalsDef?JSON.parse(state.goalsDef):DEF_GOALS}catch(e){return DEF_GOALS}}
-function projects(){try{return state.projects?JSON.parse(state.projects):DEF_PROJECTS}catch(e){return DEF_PROJECTS}}
 function occursOn(e,k){
   // occurrences exclues (édition/suppression « cet événement uniquement » sur le tel)
   if((e.exd||[]).includes(k))return false;
@@ -187,10 +159,44 @@ function checks(){
   const blocks=todayBlocks();
   return raw.map(v=>v<100000?(blocks[v]?blocks[v].id:v):v);
 }
-function goalsDone(){const raw=state["goals-"+weekKey()];return raw?raw.split(",").map(Number):goalsDef().map(()=>0)}
 function whyItems(){try{return JSON.parse(state.why||"[]")}catch(e){return []}}
 
-function mutate(fn){fn();schedulePush();renderAll()}
+/* ----- Sync : horodatage par clé -----
+   Avant, chaque appareil poussait TOUT son état d'un bloc et le dernier arrivé écrasait
+   l'autre — le téléphone ne relisant le distant que toutes les 5 s, une modif faite ici
+   pendant cette fenêtre était perdue. Chaque clé porte donc sa date de dernière écriture
+   et la fusion garde la plus récente clé par clé. */
+const TS="_ts";
+function stamps(){return state[TS]||(state[TS]={})}
+
+/** Applique fn puis horodate les clés réellement modifiées. */
+function mutate(fn){
+  const before={};
+  for(const k of Object.keys(state))if(k!==TS)before[k]=JSON.stringify(state[k]);
+  fn();
+  const now=Date.now(), ts=stamps();
+  for(const k of Object.keys(state)){
+    if(k===TS)continue;
+    if(before[k]!==JSON.stringify(state[k]))ts[k]=now;
+  }
+  schedulePush();renderAll();
+}
+
+/** Fusion clé par clé de l'état distant : une clé distante ne gagne que si elle est
+    plus récente. Renvoie true si l'affichage doit être refait. */
+function mergeRemote(remote){
+  if(!remote)return false;
+  const rts=remote[TS], lts=stamps(), legacy=!rts, now=Date.now();
+  let changed=false;
+  for(const k of Object.keys(remote)){
+    if(k===TS)continue;
+    const rt=legacy?now:(rts[k]||0), lt=lts[k]||0;
+    if(!legacy&&rt<=lt)continue; // à égalité on garde le local
+    state[k]=remote[k];lts[k]=Math.max(rt,lt);changed=true;
+  }
+  return changed;
+}
+
 function schedulePush(){
   clearTimeout(pushTimer);
   pushTimer=setTimeout(async()=>{
@@ -261,12 +267,16 @@ async function boot(){
   sb.channel("state")
     .on("postgres_changes",
       {event:"*",schema:"public",table:"user_state",filter:`user_id=eq.${user.id}`},
-      payload=>{state=payload.new.data||{};renderAll()})
+      payload=>{
+        // fusion, jamais remplacement : ce qu'on vient de saisir ici et que le
+        // téléphone n'a pas encore vu ne doit pas être effacé par son push
+        if(mergeRemote(payload.new&&payload.new.data))renderAll();
+      })
     .subscribe();
 }
 
 /* ================= RENDER ================= */
-const TABS=[["now","NOW"],["agenda","AGENDA"],["week","SEMAINE"],["notes","NOTES"],["why","POURQUOI"],["streak","STREAK"]];
+const TABS=[["now","NOW"],["agenda","AGENDA"],["notes","NOTES"],["why","POURQUOI"],["streak","STREAK"]];
 let tab="now";
 function renderNav(){
   document.getElementById("nav").innerHTML=TABS.map(([id,l])=>
@@ -334,53 +344,125 @@ function toggleCheck(id){
 /* ----- Agenda (calendrier LifeOS — mêmes données que le téléphone) ----- */
 function frDate(k){try{const d=new Date(k+"T00:00:00");
   return d.toLocaleDateString("fr-FR",{weekday:"short",day:"numeric",month:"short"}).toUpperCase()}catch(e){return k}}
+/* Édition d'un événement : même modèle que le téléphone. Sur une série récurrente,
+   la portée est demandée — cette occurrence (la série est trouée via `exd`) ou toute
+   la série. `editing` = id en cours d'édition, `scopeAsk` = {id, action, date}. */
+let editing=null, scopeAsk=null;
+const REC_LABELS={none:"",daily:" ↻ JOUR",weekly:" ↻ SEM.",monthly:" ↻ MOIS"};
+
 function renderAgenda(){
   const evs=events().slice().sort((a,b)=>(a.d+a.t).localeCompare(b.d+b.t));
   const today=dayKey();
   const upcoming=evs.filter(e=>e.d>=today), past=evs.filter(e=>e.d<today);
-  const REC={none:"",daily:" ↻ JOUR",weekly:" ↻ SEM.",monthly:" ↻ MOIS"};
-  const row=e=>`<div class="block" style="cursor:default">
+  const row=e=>`<div class="block${editing===e.id?' editing':''}" style="cursor:pointer"
+      onclick="startEdit(${e.id})">
       <div class="time" style="width:110px">${frDate(e.d)}</div>
       <div class="time" style="width:52px">${esc(e.t||"")}</div>
-      <div class="name">${esc(e.n)}${REC[e.rec||"none"]||""}</div>
+      <div class="name">${esc(e.n)}${REC_LABELS[e.rec||"none"]||""}</div>
+      ${(e.exd||[]).length?`<span class="hint">${e.exd.length} exception${e.exd.length>1?"s":""}</span>`:""}
       ${e.nn?'<span class="nn">NN</span>':''}
-      <button class="stepper" style="width:32px;height:26px" onclick="delEvent(${e.id})">✕</button>
+      <button class="stepper" style="width:32px;height:26px"
+        onclick="event.stopPropagation();askDelete(${e.id})">✕</button>
     </div>`;
+  const cur=editing?evs.find(e=>e.id===editing):null;
   document.getElementById("v-agenda").innerHTML=`
-    <div class="sect"><span class="label">Agenda — synchronisé avec le téléphone</span></div>
+    <div class="sect"><span class="label">Agenda — synchronisé avec le téléphone${
+      editing?" · clique un événement pour l'éditer":""}</span></div>
     ${upcoming.length?upcoming.map(row).join(""):`<div class="note">Rien à venir.</div>`}
     ${past.length?`<div class="sect"><span class="label">Passé / origine des récurrences</span></div>`+past.slice(-5).map(row).join(""):""}
-    <div style="padding:14px 20px;display:flex;gap:8px;flex-wrap:wrap">
-      <input type="date" id="evDate" value="${today}" style="width:160px">
-      <input type="text" id="evTime" placeholder="14h00" style="width:90px">
-      <input type="text" id="evName" placeholder="Meeting…" style="flex:1;min-width:160px">
+    <div class="sect"><span class="label">${cur?"Modifier l'événement":"Nouvel événement"}</span></div>
+    <div style="padding:0 20px;display:flex;gap:8px;flex-wrap:wrap">
+      <input type="date" id="evDate" value="${cur?cur.d:today}" style="width:160px">
+      <input type="text" id="evTime" placeholder="14h00" value="${cur?esc(cur.t||""):""}" style="width:90px">
+      <input type="text" id="evName" placeholder="Meeting…" value="${cur?esc(cur.n):""}" style="flex:1;min-width:160px">
       <select id="evRec" style="background:var(--g1);border:1px solid var(--g3);color:var(--white);padding:12px">
-        <option value="none">UNIQUE</option><option value="daily">CHAQUE JOUR</option>
-        <option value="weekly">CHAQUE SEMAINE</option><option value="monthly">CHAQUE MOIS</option>
+        ${[["none","UNIQUE"],["daily","CHAQUE JOUR"],["weekly","CHAQUE SEMAINE"],["monthly","CHAQUE MOIS"]]
+          .map(([v,l])=>`<option value="${v}"${cur&&(cur.rec||"none")===v?" selected":""}>${l}</option>`).join("")}
       </select>
       <label style="display:flex;align-items:center;gap:6px;font-size:11px;letter-spacing:2px;color:var(--g5)">
-        <input type="checkbox" id="evNn" style="width:auto">NN</label>
+        <input type="checkbox" id="evNn" style="width:auto"${cur&&cur.nn?" checked":""}>NN</label>
     </div>
-    <div style="padding:0 20px 20px">
-      <button class="btn ghost" onclick="addEvent()">+ AJOUTER</button>
-    </div>`;
+    <div style="padding:14px 20px 20px;display:flex;gap:8px">
+      <button class="btn${cur?"":" ghost"}" onclick="${cur?"saveEdit()":"addEvent()"}">${
+        cur?"ENREGISTRER":"+ AJOUTER"}</button>
+      ${cur?`<button class="btn ghost" onclick="cancelEdit()">ANNULER</button>`:""}
+    </div>
+    ${scopeAsk?scopeSheet():""}`;
 }
+
+/* Feuille de portée — le vocabulaire est celui de Google Calendar. */
+function scopeSheet(){
+  const e=events().find(x=>x.id===scopeAsk.id); if(!e)return "";
+  const edit=scopeAsk.action==="edit";
+  return `<div class="scope">
+    <div class="sect" style="padding-top:0"><span class="label">Événement récurrent — ${
+      edit?"modifier":"supprimer"}</span></div>
+    <div style="padding:0 20px 4px;font-size:15px;font-weight:700;text-transform:uppercase">${esc(e.n)}</div>
+    <div style="padding:0 20px 16px;font-size:12px;color:var(--g4)">Occurrence du ${frDate(scopeAsk.date)}</div>
+    <div style="padding:0 20px 20px;display:flex;flex-direction:column;gap:8px">
+      <button class="btn" onclick="applyScope('one')">${
+        edit?"CET ÉVÉNEMENT UNIQUEMENT":"CETTE OCCURRENCE UNIQUEMENT"}</button>
+      <button class="btn ghost" onclick="applyScope('all')">${
+        edit?"TOUS LES ÉVÉNEMENTS":"TOUTE LA SÉRIE"}</button>
+      <button class="btn ghost" onclick="scopeAsk=null;renderAll()">ANNULER</button>
+    </div>
+  </div>`;
+}
+
+function readForm(){
+  return {
+    d:document.getElementById("evDate").value,
+    t:document.getElementById("evTime").value.trim(),
+    n:document.getElementById("evName").value.trim(),
+    rec:document.getElementById("evRec").value,
+    nn:document.getElementById("evNn").checked
+  };
+}
+function startEdit(id){editing=id;scopeAsk=null;renderAll()}
+function cancelEdit(){editing=null;renderAll()}
+
 function addEvent(){
-  const d=document.getElementById("evDate").value;
-  const t=document.getElementById("evTime").value.trim();
-  const n=document.getElementById("evName").value.trim();
-  const rec=document.getElementById("evRec").value;
-  const nn=document.getElementById("evNn").checked;
-  if(!d||!n)return;
+  const f=readForm(); if(!f.d||!f.n)return;
   mutate(()=>{
-    const evs=events();evs.push({id:Date.now(),d,t,n,nn,rec});
+    const evs=events();evs.push({id:Date.now(),...f});
     state.events=JSON.stringify(evs);
   });
 }
-function delEvent(id){
+function saveEdit(){
+  const f=readForm(); if(!f.d||!f.n)return;
+  const e=events().find(x=>x.id===editing); if(!e)return;
+  // série récurrente → demander la portée (le formulaire garde ce qui est saisi)
+  if((e.rec||"none")!=="none"){scopeAsk={id:editing,action:"edit",date:f.d};renderAll();return}
   mutate(()=>{
-    state.events=JSON.stringify(events().filter(e=>e.id!==id));
+    state.events=JSON.stringify(events().map(x=>x.id===editing?{...x,...f}:x));
   });
+  editing=null;renderAll();
+}
+function askDelete(id){
+  const e=events().find(x=>x.id===id); if(!e)return;
+  if((e.rec||"none")!=="none"){scopeAsk={id,action:"delete",date:e.d};renderAll();return}
+  mutate(()=>{state.events=JSON.stringify(events().filter(x=>x.id!==id))});
+}
+/* `one` = l'occurrence est retirée de la série (exd) ; pour une modification, un
+   événement unique modifié prend sa place ce jour-là. `all` = la série entière. */
+function applyScope(scope){
+  const {id,action,date}=scopeAsk, f=action==="edit"?readForm():null;
+  mutate(()=>{
+    let evs=events();
+    if(scope==="one"){
+      evs=evs.map(x=>x.id!==id?x:{...x,exd:[...new Set([...(x.exd||[]),date])]});
+      if(action==="edit")evs.push({id:Date.now(),d:f.d,t:f.t,n:f.n,nn:f.nn,rec:"none"});
+      const k="checks-"+date;
+      if(state[k])state[k]=state[k].filter(v=>String(v)!==String(id));
+    }else if(action==="edit"){
+      // la série garde sa date d'origine : les occurrences passées ne disparaissent pas
+      evs=evs.map(x=>x.id!==id?x:{...x,t:f.t,n:f.n,nn:f.nn,rec:f.rec});
+    }else{
+      evs=evs.filter(x=>x.id!==id);
+    }
+    state.events=JSON.stringify(evs);
+  });
+  scopeAsk=null;editing=null;renderAll();
 }
 
 /* ----- Notes (façon Keep — mêmes données que le téléphone) -----
@@ -491,85 +573,6 @@ function destroyNote(id){
   mutate(()=>{state.notes_trash=JSON.stringify(trash().filter(x=>x.id!==id))});
 }
 
-/* Objectifs par horizon (clé goals2 — même modèle que le téléphone) */
-const HORIZONS=[["week","CETTE SEMAINE"],["month","CE MOIS"],["year","CETTE ANNÉE"],["life","LONG TERME"]];
-function goals2(){try{return JSON.parse(state.goals2||"[]")}catch(e){return []}}
-function saveGoals2(list){state.goals2=JSON.stringify(list)}
-function renderWeek(){
-  const objs=goals2();
-  let html=`<div class="sect"><span class="label">Objectifs — hors planning</span></div>
-    <div style="padding:0 20px;display:flex;gap:8px;flex-wrap:wrap">
-      <input type="text" id="objName" placeholder="Objectif ou casquette…" style="flex:1;min-width:180px">
-      <select id="objHorizon" style="background:var(--g1);border:1px solid var(--g3);color:var(--white);padding:12px">
-        ${HORIZONS.map(([k,l])=>`<option value="${k}">${l}</option>`).join("")}
-      </select>
-      <button class="stepper" style="width:auto;padding:0 16px;height:auto" onclick="addObj()">+ OBJECTIF</button>
-    </div>`;
-  HORIZONS.forEach(([hKey,hLabel])=>{
-    const group=objs.filter(o=>(o.h||"week")===hKey);
-    if(!group.length)return;
-    html+=`<div class="sect"><span class="label">${hLabel}</span></div>`;
-    group.forEach(o=>{
-      const steps=o.steps||[];
-      const done=steps.filter(s=>s.done).length;
-      html+=`<div class="why-item" style="margin:8px 20px">
-        <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px 6px">
-          <b style="font-size:13px;letter-spacing:1px">${esc(o.n).toUpperCase()}</b>
-          <span style="display:flex;gap:10px;align-items:center">
-            ${steps.length?`<span class="hint">${done} / ${steps.length}</span>`:""}
-            <button class="stepper" style="width:28px;height:24px" onclick="delObj(${o.id})">✕</button>
-          </span>
-        </div>
-        ${steps.length?`<div class="pbar" style="margin:0 14px"><div style="width:${100*done/Math.max(1,steps.length)}%"></div></div>`:""}
-        ${steps.map((s,si)=>`
-          <div class="block" style="padding:8px 14px" onclick="toggleStep(${o.id},${si})">
-            <div class="cb" style="width:15px;height:15px;${s.done?'background:var(--white);color:var(--black);border-color:var(--white)':''}">✕</div>
-            <div class="name" style="text-transform:none;font-weight:400;${s.done?'color:var(--g4);text-decoration:line-through':''}">${esc(s.t)}</div>
-            <button class="stepper" style="width:26px;height:22px" onclick="event.stopPropagation();delStep(${o.id},${si})">✕</button>
-          </div>`).join("")}
-        <div style="display:flex;gap:8px;padding:8px 14px 12px">
-          <input type="text" id="step-${o.id}" placeholder="+ étape…" style="padding:8px;font-size:13px">
-          <button class="stepper" style="width:auto;padding:0 12px" onclick="addStep(${o.id})">OK</button>
-        </div>
-      </div>`;
-    });
-  });
-  document.getElementById("v-week").innerHTML=html;
-}
-function addObj(){
-  const n=document.getElementById("objName").value.trim();
-  const h=document.getElementById("objHorizon").value;
-  if(!n)return;
-  mutate(()=>{const l=goals2();l.push({id:Date.now(),n,h,steps:[]});saveGoals2(l)});
-}
-function delObj(id){mutate(()=>{saveGoals2(goals2().filter(o=>o.id!==id))})}
-function toggleStep(id,si){
-  mutate(()=>{const l=goals2();const o=l.find(x=>x.id===id);
-    if(o&&o.steps[si])o.steps[si].done=!o.steps[si].done;saveGoals2(l)});
-}
-function addStep(id){
-  const inp=document.getElementById("step-"+id);
-  const t=inp.value.trim();if(!t)return;
-  mutate(()=>{const l=goals2();const o=l.find(x=>x.id===id);
-    if(o){o.steps=o.steps||[];o.steps.push({t,done:false})}saveGoals2(l)});
-}
-function delStep(id,si){
-  mutate(()=>{const l=goals2();const o=l.find(x=>x.id===id);
-    if(o&&o.steps)o.steps.splice(si,1);saveGoals2(l)});
-}
-
-function renderProjects(){
-  document.getElementById("v-projects").innerHTML=`
-    <div class="sect"><span class="label">Projets actifs</span></div>`+
-    (projects().length?"":`<div class="note">Aucun projet défini.</div>`)+
-    projects().map(p=>`<div class="proj">
-      <div class="h"><b>${esc(p.n)}</b>
-        <span class="${p.alert?'alert':'st'}">${p.alert?'ACTION REQUISE':'ACTIF'}</span></div>
-      <div class="next">${esc(p.next)}</div>
-      <div class="hat" style="margin-top:6px">${esc(p.c)}</div>
-    </div>`).join("");
-}
-
 function renderWhy(){
   const items=whyItems();
   const txts=items.map((it,i)=>[it,i]).filter(([it])=>it.type==="txt");
@@ -602,43 +605,6 @@ function delWhy(i){
   });
 }
 
-/* ----- Éditeur emploi du temps / quotas ----- */
-const DAY_LABELS={today:"AUJOURD'HUI",tomorrow:"DEMAIN — appliqué à minuit"};
-let draft=null;
-function renderEdit(){
-  if(!draft){
-    const s={};
-    try{s.today=JSON.parse(state["plan-"+dateKey(0)]||"[]")}catch(e){s.today=[]}
-    try{s.tomorrow=JSON.parse(state["plan-"+dateKey(1)]||"[]")}catch(e){s.tomorrow=[]}
-    if(!Array.isArray(s.today))s.today=[];
-    if(!Array.isArray(s.tomorrow))s.tomorrow=[];
-    draft={sched:s};
-  }
-  const dayHtml=Object.keys(DAY_LABELS).map(day=>`
-    <div class="edit-day"><h4>${DAY_LABELS[day]}</h4>
-      ${(draft.sched[day]||[]).map((b,i)=>`
-        <div class="edit-row">
-          <input class="i-t" value="${esc(b.t)}" onchange="draft.sched['${day}'][${i}].t=this.value">
-          <input class="i-n" value="${esc(b.n)}" onchange="draft.sched['${day}'][${i}].n=this.value">
-          <input class="i-c" value="${esc(b.c)}" onchange="draft.sched['${day}'][${i}].c=this.value">
-          <button class="nn-toggle ${b.nn?'on':''}" onclick="draft.sched['${day}'][${i}].nn=!draft.sched['${day}'][${i}].nn;renderEdit()">NN</button>
-          <button class="x" onclick="draft.sched['${day}'].splice(${i},1);renderEdit()">✕</button>
-        </div>`).join("")}
-      <button class="add-row" onclick="draft.sched['${day}'].push({t:'09h00–10h00',n:'Nouveau bloc',c:'perso',nn:false});renderEdit()">+ Bloc</button>
-    </div>`).join("");
-  document.getElementById("v-edit").innerHTML=`
-    <div class="sect"><span class="label">Éditer — se synchronise sur le téléphone</span></div>
-    ${dayHtml}
-    <div class="savebar"><button class="btn" onclick="saveEdit()">ENREGISTRER ET SYNCHRONISER</button></div>`;
-}
-function saveEdit(){
-  mutate(()=>{
-    state["plan-"+dateKey(0)]=JSON.stringify(draft.sched.today||[]);
-    state["plan-"+dateKey(1)]=JSON.stringify(draft.sched.tomorrow||[]);
-  });
-  draft=null;tab="now";renderAll();
-}
-
 function renderStreak(){
   const streak=state.streak||0;
   const blocks=todayBlocks(),ck=checks();
@@ -666,9 +632,7 @@ function validateDay(){
 }
 
 function renderAll(){
-  renderNav();renderNow();renderAgenda();renderNotes();renderWeek();renderProjects();renderWhy();
-  if(tab==="edit")renderEdit();else draft=null;
-  renderStreak();
+  renderNav();renderNow();renderAgenda();renderNotes();renderWhy();renderStreak();
 }
 boot();
 </script>

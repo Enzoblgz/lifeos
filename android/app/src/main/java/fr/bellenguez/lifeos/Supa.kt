@@ -140,10 +140,15 @@ object Supa {
                 arr.getJSONObject(0).optString("updated_at")
             }
             if (stamp == lastRemoteStamp) return false
-            pullState(Store.session() ?: return false)?.let {
-                Store.importState(it)
+            pullState(Store.session() ?: return false)?.let { remote ->
+                val changed = Store.importState(remote)
                 lastRemoteStamp = stamp
-                true
+                // La fusion peut avoir gardé des clés locales plus récentes que le distant :
+                // on repousse le résultat pour que l'autre appareil converge lui aussi.
+                if (changed) Store.session()?.let { s ->
+                    try { pushState(s, Store.exportState()) } catch (_: Exception) {}
+                }
+                changed
             } ?: false
         } catch (_: Exception) { false }
     }
@@ -163,12 +168,24 @@ object Supa {
         try { pushState(s, Store.exportState()) } catch (_: Exception) {}
     }
 
-    /** Tire l'état distant et l'importe. true si un état a été importé. */
+    /** Tire l'état distant et le FUSIONNE (clé par clé). true si quelque chose a changé. */
     fun tryPull(): Boolean {
         if (!configured()) return false
         val s = Store.session() ?: return false
         return try {
-            pullState(s)?.let { Store.importState(it); true } ?: false
+            pullState(s)?.let { Store.importState(it) } ?: false
+        } catch (_: Exception) { false }
+    }
+
+    /**
+     * À la CONNEXION uniquement : l'état du compte remplace ce qu'il y avait sur
+     * l'appareil (restes d'un autre compte, etc.). Ailleurs, utiliser `tryPull`.
+     */
+    fun adoptRemote(): Boolean {
+        if (!configured()) return false
+        val s = Store.session() ?: return false
+        return try {
+            pullState(s)?.let { Store.adoptState(it); true } ?: false
         } catch (_: Exception) { false }
     }
 }

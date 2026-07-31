@@ -735,7 +735,9 @@ fun AuthScreen(onLogged: () -> Unit) {
                     error = "Compte créé — confirme ton email puis connecte-toi."
                 } else {
                     Store.saveSession(session)
-                    withContext(Dispatchers.IO) { Supa.tryPull() }
+                    // connexion : on adopte l'état du compte (pas de fusion avec ce
+                    // qu'un autre compte aurait laissé sur cet appareil)
+                    withContext(Dispatchers.IO) { Supa.adoptRemote() }
                     onLogged()
                 }
             } catch (e: Exception) {

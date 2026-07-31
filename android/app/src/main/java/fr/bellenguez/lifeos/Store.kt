@@ -20,8 +20,34 @@ object Store {
     fun init(ctx: Context) {
         if (!::sp.isInitialized) {
             sp = ctx.applicationContext.getSharedPreferences("lifeos", Context.MODE_PRIVATE)
+            sp.registerOnSharedPreferenceChangeListener(stampListener)
         }
     }
+
+    // ----- Sync : horodatage par clé -----
+    // Avant, chaque appareil poussait TOUT son état d'un bloc. Le téléphone ne relisait
+    // le distant que toutes les 5 s : une modif faite sur le PC pendant cette fenêtre
+    // était écrasée par la copie périmée du téléphone (d'où « le téléphone gagne
+    // toujours »). Désormais chaque clé porte sa date de dernière écriture et la fusion
+    // garde la plus récente CLÉ PAR CLÉ — cocher un bloc sur le tel et éditer un
+    // événement sur le PC en même temps ne se marchent plus dessus.
+    private const val TS = "_ts"
+
+    /** Faux pendant une fusion : les clés importées gardent la date de leur auteur. */
+    @Volatile private var stamping = true
+
+    private fun stamps(): JSONObject =
+        try { JSONObject(sp.getString(TS, "{}")!!) } catch (e: Exception) { JSONObject() }
+
+    private val stampListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (!stamping || key == null || key == TS || isLocalKey(key)) {
+                return@OnSharedPreferenceChangeListener
+            }
+            sp.edit()
+                .putString(TS, stamps().put(key, System.currentTimeMillis()).toString())
+                .apply()
+        }
 
     /** Clé de date locale, décalable : dateKey(1) = demain. */
     fun dateKey(offsetDays: Int = 0): String {
@@ -376,7 +402,7 @@ object Store {
     fun exportState(): JSONObject {
         val out = JSONObject()
         for ((k, v) in sp.all) {
-            if (isLocalKey(k)) continue
+            if (isLocalKey(k) || k == TS) continue
             when (v) {
                 is Int -> out.put(k, v)
                 is Long -> out.put(k, v)
@@ -385,13 +411,45 @@ object Store {
                 is Set<*> -> out.put(k, JSONArray(v.map { it.toString() }))
             }
         }
-        return out
+        return out.put(TS, stamps()) // les dates voyagent avec l'état
     }
 
-    fun importState(data: JSONObject) {
+    /**
+     * Adopte l'état distant tel quel, en effaçant l'état synchronisable local.
+     * Réservé à la CONNEXION : sur un appareil qui a servi à un autre compte, les
+     * restes locaux ne doivent pas concurrencer (ni battre) les données du compte
+     * auquel on vient de se connecter.
+     */
+    fun adoptState(data: JSONObject) {
+        stamping = false
         val ed = sp.edit()
+        sp.all.keys.filter { !isLocalKey(it) }.forEach { ed.remove(it) }
+        ed.commit()
+        stamping = true
+        importState(data)
+    }
+
+    /**
+     * Fusionne l'état distant dans l'état local, CLÉ PAR CLÉ : une clé distante n'est
+     * reprise que si elle est strictement plus récente que la locale. Rien n'est écrasé
+     * en bloc, donc l'ordre des pushs n'a plus d'importance.
+     * Renvoie true si quelque chose a changé localement.
+     */
+    fun importState(data: JSONObject): Boolean {
+        val remoteTs = data.optJSONObject(TS)
+        val localTs = stamps()
+        // Blob écrit par un client d'avant l'horodatage : ses clés sont réputées fraîches
+        // (il vient de les écrire), sinon elles ne pourraient jamais gagner.
+        val legacy = remoteTs == null
+        val now = System.currentTimeMillis()
+        val merged = localTs
+        val ed = sp.edit()
+        var changed = false
         for (k in data.keys()) {
-            if (isLocalKey(k)) continue
+            if (k == TS || isLocalKey(k)) continue
+            val rt = if (legacy) now else remoteTs!!.optLong(k, 0L)
+            val lt = localTs.optLong(k, 0L)
+            if (rt <= lt && !legacy) continue // à égalité on garde le local
             when (val v = data.get(k)) {
                 is JSONArray -> ed.putStringSet(k, (0 until v.length()).map { v.getString(it) }.toSet())
                 is Boolean -> ed.putBoolean(k, v)
@@ -399,7 +457,13 @@ object Store {
                 is Long -> ed.putLong(k, v)
                 else -> ed.putString(k, v.toString())
             }
+            merged.put(k, maxOf(rt, lt))
+            changed = true
         }
-        ed.apply()
+        if (!changed) return false
+        stamping = false // les clés importées gardent la date de leur auteur
+        ed.putString(TS, merged.toString()).commit()
+        stamping = true
+        return true
     }
 }
