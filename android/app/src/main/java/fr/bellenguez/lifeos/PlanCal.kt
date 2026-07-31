@@ -26,8 +26,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusEvent
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -77,10 +80,29 @@ fun PlanCalScreen(onChange: () -> Unit) {
     var newNn by remember { mutableStateOf(false) }
     var newRec by remember { mutableStateOf("none") }
     var editingEvent by remember { mutableStateOf<Long?>(null) } // appui long → édition
+    // Récurrence façon Google Calendar : modifier/supprimer demande la portée —
+    // cette occurrence seulement (la série est trouée via `exd`) ou toute la série.
+    var scopeAsk by remember { mutableStateOf<Pair<Long, String>?>(null) } // id → "edit" | "delete"
 
     val todayKey = Store.dateKey(0)
     val events = remember(version) { Store.events() }
     val recLabels = mapOf("none" to "UNIQUE", "daily" to "JOUR", "weekly" to "SEM.", "monthly" to "MOIS")
+
+    /* ----- Calendriers du téléphone (lecture seule, cf. CalSync) ----- */
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var calVersion by remember { mutableIntStateOf(0) }
+    var calGranted by remember { mutableStateOf(CalSync.granted(ctx)) }
+    val askCalendar = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { ok -> calGranted = ok; calVersion++ }
+    val phoneCals = remember(calGranted, calVersion) { CalSync.calendars(ctx) }
+    val syncedCals = remember(calGranted, calVersion) { Store.syncedCalendars() }
+    val extEvents = remember(calGranted, calVersion, selected) { CalSync.on(ctx, selected) }
+    val extBusy = remember(calGranted, calVersion, monthCal) {
+        val first = (monthCal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
+        val next = (first.clone() as Calendar).apply { add(Calendar.MONTH, 1) }
+        CalSync.busyDays(ctx, keyOf(first), keyOf(next))
+    }
 
     fun bump() { version++; onChange() }
 
@@ -89,7 +111,78 @@ fun PlanCalScreen(onChange: () -> Unit) {
     }
 
 
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+    val dayEvents = events
+        .filter { Schedule.eventOccursOn(it, selected) }
+        .sortedBy { it.optString("t") }
+
+    /* ----- Portée d'une modification sur un événement récurrent (plein écran) ----- */
+    scopeAsk?.let { (id, action) ->
+        val orig = events.find { it.optLong("id") == id }
+        if (orig == null) { scopeAsk = null } else {
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 28.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Label(if (action == "edit") "ÉVÉNEMENT RÉCURRENT — MODIFIER" else "ÉVÉNEMENT RÉCURRENT — SUPPRIMER")
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    orig.optString("n").uppercase(),
+                    color = Bw.White, fontSize = 20.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp
+                )
+                Text(
+                    "Occurrence du ${frDate(selected)}",
+                    color = Bw.G4, fontSize = 12.sp
+                )
+                Spacer(Modifier.height(26.dp))
+                BwButton(
+                    if (action == "edit") "Cet événement uniquement" else "Cette occurrence uniquement"
+                ) {
+                    if (action == "edit") {
+                        // la série est trouée ce jour-là, un événement unique modifié la remplace
+                        Store.detachOccurrence(id, selected, newTime.trim(), newName.trim(), newNn)
+                    } else {
+                        Store.excludeOccurrence(id, selected)
+                    }
+                    scopeAsk = null; resetForm(); bump()
+                }
+                Spacer(Modifier.height(10.dp))
+                BwButton(if (action == "edit") "Tous les événements" else "Toute la série") {
+                    if (action == "edit") {
+                        // la série entière change (heure/nom/NN/récurrence) mais garde sa
+                        // date d'origine : les occurrences passées ne disparaissent pas
+                        Store.updateEvent(
+                            id, orig.optString("d"),
+                            newTime.trim(), newName.trim(), newNn, newRec
+                        )
+                    } else {
+                        Store.removeEvent(id)
+                    }
+                    scopeAsk = null; resetForm(); bump()
+                }
+                Spacer(Modifier.height(10.dp))
+                BwButton("Annuler", ghost = true) { scopeAsk = null }
+            }
+            return
+        }
+    }
+
+    // Appui long sur un événement → le formulaire doit venir sous les yeux, pas rester
+    // sous le clavier. (Le clavier lui-même est géré par `imePadding()` sur la section.)
+    // Index du formulaire : grille + intitulé + événements LifeOS + rendez-vous externes.
+    val formIndex = 2 + dayEvents.size + extEvents.size
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    androidx.compose.runtime.LaunchedEffect(editingEvent) {
+        if (editingEvent != null) listState.animateScrollToItem(formIndex)
+    }
+    // Personne n'a le réflexe de baisser son clavier : dès qu'un champ prend le focus,
+    // le formulaire entier se « lève » au-dessus du clavier (après son animation).
+    val bringForm = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    val liftScope = androidx.compose.runtime.rememberCoroutineScope()
+    val liftOnFocus = Modifier.onFocusEvent { st ->
+        if (st.isFocused) liftScope.launch { kotlinx.coroutines.delay(280); bringForm.bringIntoView() }
+    }
+
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         item {
             Label("Plan — calendrier et journées", modifier = Modifier.padding(vertical = 16.dp))
 
@@ -131,7 +224,8 @@ fun PlanCalScreen(onChange: () -> Unit) {
                             val key = keyOf(dCal)
                             val isSel = key == selected
                             val isToday = key == todayKey
-                            val busy = events.any { Schedule.eventOccursOn(it, key) }
+                            val busy = events.any { Schedule.eventOccursOn(it, key) } ||
+                                key in extBusy
                             Box(
                                 Modifier
                                     .weight(1f)
@@ -171,9 +265,6 @@ fun PlanCalScreen(onChange: () -> Unit) {
                 Label("Événements du ${frDate(selected)} — appui long pour éditer", color = Bw.White)
                 Spacer(Modifier.height(4.dp))
             }
-            val dayEvents = events
-                .filter { Schedule.eventOccursOn(it, selected) }
-                .sortedBy { it.optString("t") }
             items(dayEvents) { e ->
                 Row(
                     Modifier
@@ -211,24 +302,56 @@ fun PlanCalScreen(onChange: () -> Unit) {
                         "✕", color = Bw.G4, fontSize = 13.sp,
                         modifier = Modifier
                             .border(1.dp, Bw.G3)
-                            .clickable { Store.removeEvent(e.optLong("id")); bump() }
+                            .clickable {
+                                // récurrent → demander la portée (occurrence ou série)
+                                if (e.optString("rec", "none") != "none") {
+                                    scopeAsk = e.optLong("id") to "delete"
+                                } else {
+                                    Store.removeEvent(e.optLong("id")); bump()
+                                }
+                            }
                             .padding(horizontal = 9.dp, vertical = 4.dp)
                     )
                 }
             }
+            /* ----- Rendez-vous venus des calendriers du téléphone -----
+               Lecture seule : ni cochables, ni éditables, ni supprimables ici. */
+            items(extEvents) { e ->
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (e.allDay) "JOUR" else e.time,
+                        color = Bw.G4, fontSize = 11.sp, modifier = Modifier.width(54.dp)
+                    )
+                    Text(
+                        e.title.uppercase(),
+                        color = Bw.G5, fontSize = 13.sp, fontWeight = FontWeight.Normal,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        e.calendar.take(12).uppercase(),
+                        color = Bw.G4, fontSize = 8.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.border(1.dp, Bw.G3).padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
             item {
                 Spacer(Modifier.height(6.dp))
+                Column(Modifier.bringIntoViewRequester(bringForm)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = newTime, onValueChange = { newTime = it },
                         label = { Text("HEURE", fontSize = 9.sp, letterSpacing = 2.sp) },
-                        modifier = Modifier.width(88.dp), colors = bwFieldColors(),
+                        modifier = Modifier.width(88.dp).then(liftOnFocus), colors = bwFieldColors(),
                         textStyle = TextStyle(fontSize = 13.sp)
                     )
                     OutlinedTextField(
                         value = newName, onValueChange = { newName = it },
                         label = { Text("ÉVÉNEMENT", fontSize = 9.sp, letterSpacing = 2.sp) },
-                        modifier = Modifier.weight(1f), colors = bwFieldColors(),
+                        modifier = Modifier.weight(1f).then(liftOnFocus), colors = bwFieldColors(),
                         textStyle = TextStyle(fontSize = 13.sp)
                     )
                 }
@@ -259,17 +382,78 @@ fun PlanCalScreen(onChange: () -> Unit) {
                     if (editingEvent != null) "Modifier l'événement" else "Ajouter le ${frDate(selected)}",
                     enabled = newName.isNotBlank()
                 ) {
-                    editingEvent?.let {
-                        Store.updateEvent(it, selected, newTime.trim(), newName.trim(), newNn, newRec)
-                    } ?: Store.addEvent(selected, newTime.trim(), newName.trim(), newNn, newRec)
-                    resetForm()
-                    bump()
+                    val id = editingEvent
+                    if (id == null) {
+                        Store.addEvent(selected, newTime.trim(), newName.trim(), newNn, newRec)
+                        resetForm(); bump()
+                    } else {
+                        val orig = events.find { it.optLong("id") == id }
+                        if (orig?.optString("rec", "none") != "none") {
+                            // série récurrente → demander la portée (le formulaire reste rempli)
+                            scopeAsk = id to "edit"
+                        } else {
+                            Store.updateEvent(id, selected, newTime.trim(), newName.trim(), newNn, newRec)
+                            resetForm(); bump()
+                        }
+                    }
                 }
                 if (editingEvent != null) {
                     Spacer(Modifier.height(8.dp))
                     BwButton("Annuler l'édition", ghost = true) { resetForm() }
                 }
+                } // fin du formulaire (bringIntoViewRequester)
                 Spacer(Modifier.height(30.dp))
+            }
+
+            /* ----- Calendriers du téléphone : quoi remonter dans le PLAN ----- */
+            item {
+                Label("Calendriers du téléphone", color = Bw.White)
+                Spacer(Modifier.height(6.dp))
+                if (!calGranted) {
+                    Text(
+                        "Google Agenda, Samsung, Outlook… LifeOS peut afficher leurs " +
+                            "rendez-vous ici, en lecture seule.",
+                        color = Bw.G4, fontSize = 12.sp, lineHeight = 18.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    BwButton("Autoriser l'accès aux calendriers") {
+                        askCalendar.launch(android.Manifest.permission.READ_CALENDAR)
+                    }
+                } else if (phoneCals.isEmpty()) {
+                    Text(
+                        "Aucun calendrier sur ce téléphone.",
+                        color = Bw.G4, fontSize = 12.sp
+                    )
+                } else {
+                    Text(
+                        "Coche ceux dont les rendez-vous doivent apparaître ci-dessus.",
+                        color = Bw.G4, fontSize = 12.sp, lineHeight = 18.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    phoneCals.forEach { c ->
+                        val on = c.id in syncedCals
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { Store.toggleCalendar(c.id); calVersion++ }
+                                .padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                if (on) "■" else "□",
+                                color = if (on) Bw.White else Bw.G4, fontSize = 14.sp,
+                                modifier = Modifier.width(26.dp)
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(c.name, color = Bw.White, fontSize = 13.sp)
+                                if (c.account.isNotBlank() && c.account != c.name) {
+                                    Text(c.account, color = Bw.G4, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(40.dp))
             }
         }
     }

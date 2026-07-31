@@ -156,6 +156,8 @@ function events(){try{return JSON.parse(state.events||"[]")}catch(e){return []}}
 function goalsDef(){try{return state.goalsDef?JSON.parse(state.goalsDef):DEF_GOALS}catch(e){return DEF_GOALS}}
 function projects(){try{return state.projects?JSON.parse(state.projects):DEF_PROJECTS}catch(e){return DEF_PROJECTS}}
 function occursOn(e,k){
+  // occurrences exclues (édition/suppression « cet événement uniquement » sur le tel)
+  if((e.exd||[]).includes(k))return false;
   if(e.d===k)return true;
   const r=e.rec||"none";
   if(r==="none"||e.d>k)return false;

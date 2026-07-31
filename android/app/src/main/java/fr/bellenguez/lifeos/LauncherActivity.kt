@@ -22,6 +22,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxSize
@@ -135,6 +139,12 @@ class LauncherActivity : ComponentActivity() {
         })
         Notifs.schedule(this)            // rappels des blocs restants d'aujourd'hui
         handleFocusIntent(intent)        // notif « Entrer en focus » à l'ouverture
+        // Le clavier ne doit JAMAIS masquer ce qu'on est en train d'écrire : on prend la
+        // main sur les insets (la fenêtre ne se redimensionne plus toute seule) et chaque
+        // écran qui contient un champ remonte son contenu avec `imePadding()`.
+        // Contrepartie : le contenu passe sous les barres système → chaque racine ajoute
+        // `windowInsetsPadding(WindowInsets.systemBars)` pour retrouver la mise en page.
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent { LauncherScreen() }
     }
 
@@ -164,8 +174,10 @@ class LauncherActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // retour d'un écran système (désinstallation…) : la liste d'apps peut avoir bougé
-        packagesVersion.intValue++
+        // NE PAS rafraîchir la liste d'apps ici : le faire à chaque retour (recents,
+        // clic en dehors du menu des apps ouvertes…) gelait l'accueil le temps de
+        // recharger tous les labels. Le BroadcastReceiver PACKAGE_ADDED/REMOVED/CHANGED
+        // couvre déjà toute vraie installation / désinstallation / désactivation.
         if (Store.focusActive()) startActivity(Intent(this, BlockerActivity::class.java))
     }
 
@@ -377,6 +389,17 @@ private fun saveLayout(arr: JSONArray) = Store.saveLauncherLayout(arr.toString()
 
 private val FR_DAYS = listOf("L", "M", "M", "J", "V", "S", "D")
 
+/** Cache process de la liste des apps : l'accueil s'affiche sans attendre le PackageManager. */
+private var appsCache: List<Pair<String, String>> = emptyList()
+
+private fun queryApps(pm: android.content.pm.PackageManager): List<Pair<String, String>> {
+    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    return pm.queryIntentActivities(intent, 0)
+        .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+        .distinctBy { it.first }
+        .sortedBy { it.second.lowercase() }
+}
+
 private fun keyOf(cal: Calendar): String =
     SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
 
@@ -391,13 +414,15 @@ private fun LauncherScreen() {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val pm = ctx.packageManager
 
+    // Liste des apps chargée HORS du fil principal (interroger le PackageManager et
+    // charger tous les labels prenait des centaines de ms : c'était le gel visible au
+    // retour du menu des apps ouvertes). Le cache process rend l'affichage instantané.
     val pkgVersion = LauncherActivity.packagesVersion.intValue
-    val allApps = remember(pkgVersion) {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        pm.queryIntentActivities(intent, 0)
-            .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
-            .distinctBy { it.first }
-            .sortedBy { it.second.lowercase() }
+    var allApps by remember { mutableStateOf(appsCache) }
+    LaunchedEffect(pkgVersion) {
+        val fresh = withContext(Dispatchers.IO) { queryApps(pm) }
+        appsCache = fresh
+        allApps = fresh
     }
     val labelOf = remember(allApps) { allApps.toMap() }
 
@@ -575,6 +600,7 @@ private fun LauncherScreen() {
                     onDragEnd = { if (drag > 140f) expandNotifications(ctx) }
                 )
             }
+            .windowInsetsPadding(WindowInsets.systemBars)
             .padding(horizontal = 28.dp)
     ) {
 
@@ -783,6 +809,7 @@ private fun LauncherScreen() {
                 if (widgets.isEmpty()) {
                     Text("Aucun widget. Touche + AJOUTER.", color = Bw.G4, fontSize = 12.sp)
                 } else {
+                    val editing = editWidget
                     // Compaction : on ne réserve que les lignes réellement occupées.
                     // Le bloc se cale en haut (on retire les lignes vides au-dessus) et
                     // s'arrête à la dernière ligne utilisée — pas de place gaspillée.
@@ -805,6 +832,12 @@ private fun LauncherScreen() {
                                         .width(cellW * wo.optInt("w", 1))
                                         .height(cellH * wo.optInt("h", 1))
                                         .padding(3.dp)
+                                        // édition EN DIRECT : le widget en cours d'ajustement
+                                        // est encadré, chaque tape se voit immédiatement
+                                        .then(
+                                            if (editing == id) Modifier.border(1.dp, Bw.White)
+                                            else Modifier
+                                        )
                                 ) {
                                     AndroidView(
                                         factory = { c ->
@@ -814,16 +847,60 @@ private fun LauncherScreen() {
                                     )
                                     Text(
                                         "✎",
-                                        color = Bw.G4, fontSize = 11.sp,
+                                        color = if (editing == id) Bw.White else Bw.G4, fontSize = 11.sp,
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
                                             .background(Bw.Black)
-                                            .border(1.dp, Bw.G3)
-                                            .clickable { editWidget = id }
+                                            .border(1.dp, if (editing == id) Bw.White else Bw.G3)
+                                            .clickable { editWidget = if (editing == id) null else id }
                                             .padding(horizontal = 7.dp, vertical = 3.dp)
                                     )
                                 }
                             }
+                        }
+                    }
+                    /* Barre d'ajustement sous la grille : le widget bouge sous les yeux,
+                       plus d'aller-retour aveugle dans un menu. */
+                    if (editing != null && widgets.any { it.optInt("id") == editing }) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                "←" to intArrayOf(-1, 0, 0, 0), "→" to intArrayOf(1, 0, 0, 0),
+                                "↑" to intArrayOf(0, -1, 0, 0), "↓" to intArrayOf(0, 1, 0, 0),
+                                "L−" to intArrayOf(0, 0, -1, 0), "L+" to intArrayOf(0, 0, 1, 0),
+                                "H−" to intArrayOf(0, 0, 0, -1), "H+" to intArrayOf(0, 0, 0, 1)
+                            ).forEach { (s, d) ->
+                                Text(
+                                    s, color = Bw.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .border(1.dp, Bw.G3)
+                                        .clickable { act.adjustWidget(editing, d[0], d[1], d[2], d[3]) }
+                                        .padding(vertical = 10.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "RETIRER", color = Bw.G4, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                letterSpacing = 2.sp, textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .border(1.dp, Bw.G3)
+                                    .clickable { act.removeWidget(editing); editWidget = null }
+                                    .padding(vertical = 10.dp)
+                            )
+                            Text(
+                                "OK", color = Bw.Black, fontSize = 10.sp, fontWeight = FontWeight.Black,
+                                letterSpacing = 2.sp, textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(Bw.White)
+                                    .clickable { editWidget = null }
+                                    .padding(vertical = 10.dp)
+                            )
                         }
                     }
                 }
@@ -884,18 +961,20 @@ private fun LauncherScreen() {
             if (pinned.length() == 0) {
                 item {
                     Text(
-                        "APPS → appui long pour épingler une app ici.\nCAL pour noter un rendez-vous. Balaye à gauche : notifications.",
+                        "APPS → appui long sur une app pour l'épingler ici.",
                         color = Bw.G4, fontSize = 13.sp, lineHeight = 21.sp
                     )
                 }
             }
         }
 
-        /* ----- Pied : toutes les sections, directement depuis l'accueil ----- */
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        /* ----- Pied : toutes les sections, directement depuis l'accueil.
+           Barre volontairement GROSSE : cases bordées, texte blanc, larges zones
+           tactiles — c'est la navigation principale, elle doit se voir. ----- */
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(
                 Triple("PLAN", "nav_plan", { section = "plan" }),
-                Triple("SEM.", "nav_week", { section = "week" }),
                 Triple("NOTES", "nav_notes", { section = "notes" }),
                 Triple("PQ?", "nav_why", { section = "why" }),
                 Triple("APPS", "nav_apps", { showAll = true; search = "" }),
@@ -903,28 +982,35 @@ private fun LauncherScreen() {
             ).forEach { (label, anchorId, act) ->
                 Text(
                     label,
-                    color = Bw.G5, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+                    color = Bw.White, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp,
                     textAlign = TextAlign.Center,
+                    maxLines = 1,
                     modifier = Modifier
                         .weight(1f)
                         .tourAnchor(tourState, anchorId)
+                        .border(1.dp, Bw.G3)
                         .clickable { act() }
-                        .padding(vertical = 18.dp)
+                        .padding(vertical = 20.dp)
                 )
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
     }
 
     /* ----- Sections plein écran (ex-app, désormais dans le launcher) ----- */
     section?.let { s ->
-        Column(Modifier.fillMaxSize().background(Bw.Black)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Bw.Black)
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .imePadding()
+        ) {
             Spacer(Modifier.height(34.dp))
             Box(Modifier.weight(1f)) {
                 val onChange: () -> Unit = { dataVersion++; pushAsync() }
                 when (s) {
                     "plan" -> PlanCalScreen(onChange = onChange)
-                    "week" -> WeekScreen(dataVersion, onChange = onChange)
                     "notes" -> NotesScreen(onChange = onChange)
                     "why" -> WhyScreen(dataVersion, onChange = onChange)
                     "streak" -> StreakScreen(dataVersion, onChange = onChange)
@@ -992,8 +1078,9 @@ private fun LauncherScreen() {
                         }
                         blockMenu = null
                     }
-                    // un événement récurrent existe déjà demain : rien à reporter
-                    if (!done && b.id != 0L && b.rec == "none") {
+                    // récurrent : l'occurrence du jour est trouée (exd) et une copie
+                    // unique est créée demain — la série ne bouge pas
+                    if (!done && b.id != 0L) {
                         Spacer(Modifier.height(10.dp))
                         BwButton(
                             if (b.nn) "Reporter à demain (NN…)" else "Reporter à demain",
@@ -1076,66 +1163,16 @@ private fun LauncherScreen() {
         }
     }
 
-    /* ----- Overlay : déplacer / redimensionner / retirer un widget ----- */
-    editWidget?.let { wid ->
-        val act = ctx as LauncherActivity
-        act.widgetsVersion.intValue // recomposition à chaque ajustement
-        val label = act.awm.getAppWidgetInfo(wid)?.loadLabel(pm)?.lowercase() ?: "widget"
-        Column(
-            Modifier.fillMaxSize().background(Bw.Black).padding(28.dp),
-            verticalArrangement = Arrangement.Center
-        ) {
-            Label("Ajuster — $label", color = Bw.White)
-            Spacer(Modifier.height(20.dp))
-            Label("Déplacer")
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                    "←" to intArrayOf(-1, 0), "→" to intArrayOf(1, 0),
-                    "↑" to intArrayOf(0, -1), "↓" to intArrayOf(0, 1)
-                ).forEach { (s, d) ->
-                    Text(
-                        s, color = Bw.White, fontSize = 18.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .border(1.dp, Bw.G3)
-                            .clickable { act.adjustWidget(wid, d[0], d[1], 0, 0) }
-                            .padding(vertical = 12.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-            Label("Taille (largeur · hauteur)")
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                    "L−" to intArrayOf(-1, 0), "L+" to intArrayOf(1, 0),
-                    "H−" to intArrayOf(0, -1), "H+" to intArrayOf(0, 1)
-                ).forEach { (s, d) ->
-                    Text(
-                        s, color = Bw.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .border(1.dp, Bw.G3)
-                            .clickable { act.adjustWidget(wid, 0, 0, d[0], d[1]) }
-                            .padding(vertical = 13.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.height(20.dp))
-            BwButton("Retirer le widget", ghost = true) {
-                act.removeWidget(wid); editWidget = null
-            }
-            Spacer(Modifier.height(10.dp))
-            BwButton("Terminé") { editWidget = null }
-        }
-    }
-
     /* ----- Overlay : toutes les apps ----- */
     if (showAll) {
-        Column(Modifier.fillMaxSize().background(Bw.Black).padding(20.dp)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Bw.Black)
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .imePadding()
+                .padding(20.dp)
+        ) {
             OutlinedTextField(
                 value = search, onValueChange = { search = it },
                 label = { Text("CHERCHER", fontSize = 10.sp, letterSpacing = 2.sp) },
@@ -1270,7 +1307,12 @@ private fun LauncherScreen() {
     /* ----- Choix / création de dossier ----- */
     pickFolderFor?.let { pkg ->
         Column(
-            Modifier.fillMaxSize().background(Bw.Black).padding(28.dp),
+            Modifier
+                .fillMaxSize()
+                .background(Bw.Black)
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .imePadding()
+                .padding(28.dp),
             verticalArrangement = Arrangement.Center
         ) {
             Label("Dans quel dossier ?")

@@ -1,3 +1,8 @@
+---
+created: "?"
+updated: 2026-07-20
+---
+
 # LifeOS — App Android native
 
 App native Kotlin + Jetpack Compose. Design noir et blanc. Verrouillage réel du téléphone pendant les blocs de focus.

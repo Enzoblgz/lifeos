@@ -1,3 +1,8 @@
+---
+created: "?"
+updated: 2026-07-20
+---
+
 # LifeOS
 
 **Ton téléphone te sert. Pas l'inverse.**
