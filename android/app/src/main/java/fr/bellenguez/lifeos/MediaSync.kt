@@ -119,6 +119,8 @@ object MediaSync {
     fun pushPending(ctx: Context) {
         if (Store.session() == null) return
         var changed = false
+        var sent = 0
+        var failed = 0
         listOf("notes", "notes_arch").forEach { bucketKey ->
             val list = NoteStore.read(bucketKey)
             list.forEach { note ->
@@ -128,12 +130,18 @@ object MediaSync {
                     if (a.optString("k").isNotBlank()) continue
                     val u = a.optString("u")
                     if (u.isBlank()) continue
-                    push(ctx, u)?.let { a.put("k", it); changed = true }
+                    val k = push(ctx, u)
+                    if (k != null) { a.put("k", k); changed = true; sent++ } else failed++
                 }
             }
             if (changed) NoteStore.write(bucketKey, list)
         }
         if (changed) Supa.tryPush()
+        // Trace volontairement gardée : sans elle, un bucket mal configuré échoue en
+        // silence et on croit la synchro faite. `adb logcat -s LifeOS` suffit à trancher.
+        if (sent > 0 || failed > 0) {
+            android.util.Log.i("LifeOS", "MediaSync: $sent média(s) téléversé(s), $failed échec(s)")
+        }
     }
 
     /* ---------------- Utilitaires ---------------- */
