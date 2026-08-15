@@ -22,3 +22,10 @@ Thumbs.db
 # ===== Personnel — jamais dans le dépôt public =====
 sync/
 _contexte.md
+
+# ===== Secrets — JAMAIS dans un dépôt public =====
+# `ressource mdp.md` contient le mot de passe du keystore de signature en clair.
+# S'il partait sur GitHub, n'importe qui pourrait signer un APK au nom de LifeOS.
+ressource mdp.md
+*mdp*.md
+*secret*

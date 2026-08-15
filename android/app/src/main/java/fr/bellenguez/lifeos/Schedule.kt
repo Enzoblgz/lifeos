@@ -129,14 +129,44 @@ object Schedule {
             val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
             val start = Calendar.getInstance().apply { time = fmt.parse(d)!! }
             val target = Calendar.getInstance().apply { time = fmt.parse(key)!! }
+            // Récurrence personnalisée (façon Google Agenda) :
+            //   ri = tous les N jours/semaines/mois (1 par défaut)
+            //   rd = pour "weekly", les jours choisis — indices lundi=0 séparés par des virgules
+            // Sans ces champs on retombe exactement sur l'ancien comportement.
+            val every = e.optInt("ri", 1).coerceAtLeast(1)
+            val picked = e.optString("rd")
+                .split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
             when (rec) {
-                "daily" -> true
-                "weekly" -> start.get(Calendar.DAY_OF_WEEK) == target.get(Calendar.DAY_OF_WEEK)
-                "monthly" -> start.get(Calendar.DAY_OF_MONTH) == target.get(Calendar.DAY_OF_MONTH)
+                "daily" -> daysBetween(start, target) % every == 0L
+                "weekly" -> {
+                    val sameDay =
+                        if (picked.isEmpty()) start.get(Calendar.DAY_OF_WEEK) == target.get(Calendar.DAY_OF_WEEK)
+                        else mondayIndex(target) in picked
+                    // on compare les SEMAINES (lundi de chacune), pas les jours : sinon
+                    // « toutes les 2 semaines, mardi et jeudi » dériverait d'un jour à l'autre
+                    sameDay && (daysBetween(mondayOf(start), mondayOf(target)) / 7) % every == 0L
+                }
+                "monthly" -> {
+                    val months = (target.get(Calendar.YEAR) - start.get(Calendar.YEAR)) * 12L +
+                        (target.get(Calendar.MONTH) - start.get(Calendar.MONTH))
+                    start.get(Calendar.DAY_OF_MONTH) == target.get(Calendar.DAY_OF_MONTH) &&
+                        months % every == 0L
+                }
                 else -> false
             }
         } catch (ex: Exception) { false }
     }
+
+    /** Jours pleins entre deux dates (les deux sont à minuit). */
+    private fun daysBetween(a: Calendar, b: Calendar): Long =
+        Math.round((b.timeInMillis - a.timeInMillis) / 86_400_000.0)
+
+    /** Index du jour, lundi = 0 … dimanche = 6. */
+    fun mondayIndex(c: Calendar): Int = (c.get(Calendar.DAY_OF_WEEK) + 5) % 7
+
+    /** Le lundi de la semaine d'une date. */
+    private fun mondayOf(c: Calendar): Calendar =
+        (c.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -mondayIndex(this)) }
 
     /** L'heure a-t-elle une fin explicite ("9h00–10h30") ? */
     fun hasEnd(t: String): Boolean {

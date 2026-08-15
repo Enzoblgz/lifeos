@@ -307,20 +307,25 @@ fun NotesScreen(onChange: () -> Unit) {
             if (!inArchive) {
                 val pinned = n?.optBoolean("pin") == true
                 BwButton(if (pinned) "Désépingler" else "Épingler", ghost = true) {
-                    NoteStore.setPin(id, !pinned); menuFor = null; version++; onChange()
+                    NoteStore.setPin(id, !pinned)
+                    Flash.show(if (pinned) "Note désépinglée" else "Note épinglée")
+                    menuFor = null; version++; onChange()
                 }
                 Spacer(Modifier.height(8.dp))
                 BwButton("Archiver", ghost = true) {
-                    NoteStore.archive(id); menuFor = null; version++; onChange()
+                    NoteStore.archive(id); Flash.show("Note archivée")
+                    menuFor = null; version++; onChange()
                 }
             } else {
                 BwButton("Désarchiver", ghost = true) {
-                    NoteStore.unarchive(id); menuFor = null; version++; onChange()
+                    NoteStore.unarchive(id); Flash.show("Note désarchivée")
+                    menuFor = null; version++; onChange()
                 }
             }
             Spacer(Modifier.height(8.dp))
             BwButton("Corbeille", ghost = true) {
-                NoteStore.toTrash(id); menuFor = null; version++; onChange()
+                NoteStore.toTrash(id); Flash.show("Note mise à la corbeille")
+                menuFor = null; version++; onChange()
             }
             Spacer(Modifier.height(8.dp))
             BwButton("Annuler") { menuFor = null }
@@ -361,10 +366,12 @@ fun NotesScreen(onChange: () -> Unit) {
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             BwButton("Restaurer", Modifier.weight(1f), ghost = true) {
-                                NoteStore.restore(id); version++; onChange()
+                                NoteStore.restore(id); Flash.show("Note restaurée")
+                                version++; onChange()
                             }
                             BwButton("Supprimer", Modifier.weight(1f), ghost = true) {
-                                NoteStore.destroy(ctx, id); version++; onChange()
+                                NoteStore.destroy(ctx, id); Flash.show("Supprimée définitivement")
+                                version++; onChange()
                             }
                         }
                     }
@@ -770,7 +777,10 @@ private fun NoteEditor(id: Long, startAction: String, onClose: () -> Unit, onCha
 
     val photoCam = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         capturedFile()?.let { f ->
-            if (ok && f.exists()) addAttachment(ATT_IMG, mediaUri(ctx, f).toString()) else f.delete()
+            if (ok && f.exists()) {
+                shrinkInPlace(ctx, f)   // la photo brute de l'appareil est réduite avant tout le reste
+                addAttachment(ATT_IMG, mediaUri(ctx, f).toString())
+            } else f.delete()
         }
     }
     val videoCam = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { ok ->
@@ -841,9 +851,11 @@ private fun NoteEditor(id: Long, startAction: String, onClose: () -> Unit, onCha
                 if (empty) return@Chip
                 saveNow()
                 if (archived) {
-                    NoteStore.unarchive(noteId); archived = false; onChange()
+                    NoteStore.unarchive(noteId); archived = false
+                    Flash.show("Note désarchivée"); onChange()
                 } else {
                     NoteStore.archive(noteId); pin = false
+                    Flash.show("Note archivée")
                     onChange(); onClose()
                 }
             }
@@ -952,6 +964,7 @@ private fun NoteEditor(id: Long, startAction: String, onClose: () -> Unit, onCha
             if (saved && noteId != 0L) {
                 BwButton("Corbeille", Modifier.weight(1f), ghost = true) {
                     NoteStore.toTrash(noteId)
+                    Flash.show("Note mise à la corbeille")
                     onChange()
                     onClose()
                 }

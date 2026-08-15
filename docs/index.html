@@ -53,8 +53,12 @@
   nav .logo{font-size:16px;font-weight:900;letter-spacing:6px}
   nav .navlinks{display:flex;align-items:center;gap:28px}
   nav .navlinks a{font-size:11px;letter-spacing:2px;text-transform:uppercase;color:var(--g5);font-weight:700}
-  nav .navlinks a:hover{color:var(--white)}
+  /* `:not(.cta)` : le bouton de téléchargement a DÉJÀ un fond blanc — lui passer aussi le
+     texte en blanc au survol le transformait en rectangle blanc vide. Les liens de nav
+     s'éclaircissent, le bouton plein garde son texte noir et signale le survol par un voile. */
+  nav .navlinks a:not(.cta):hover{color:var(--white)}
   nav .cta{padding:11px 18px;font-size:11px}
+  nav .cta:hover{color:var(--black);opacity:.86}
   @media(max-width:720px){ nav .navlinks a.hide-sm{display:none} }
 
   /* ----- Sections ----- */
@@ -485,18 +489,24 @@
     <p class="label eyebrow reveal">Trois minutes, pas de Play Store</p>
     <h2 class="reveal">Installe-le maintenant.</h2>
     <div class="steps reveal">
-      <div class="step"><div class="k">1</div><h3>Télécharge l'APK</h3><p>Un fichier de 7 Mo, directement sur ton téléphone Android. <b>Aucun compte requis pour télécharger.</b></p></div>
+      <div class="step"><div class="k">1</div><h3>Télécharge l'APK</h3><p>Un fichier de 7 Mo, directement sur ton téléphone Android. <b>Aucun compte requis.</b><br><br>Chrome affiche « ce type de fichier peut endommager votre appareil » pour <i>tout</i> APK, même signé : touche <b>Télécharger quand même</b>.</p></div>
       <div class="step"><div class="k">2</div><h3>Ouvre le fichier</h3><p>Android te demande d'<b>autoriser l'installation d'applis inconnues</b> — un réglage à activer une fois. Si Play Protect affiche « application non reconnue », touche <b>Plus de détails → Installer quand même</b> : l'app est signée et identique pour tout le monde, c'est l'avertissement standard hors Play Store.</p></div>
       <div class="step"><div class="k">3</div><h3>Lance & connecte-toi</h3><p>Crée ton compte, définis LifeOS comme <b>écran d'accueil</b>, et planifie ton premier bloc. C'est parti.</p></div>
     </div>
-    <div style="margin-top:48px" class="reveal">
+    <p class="label reveal" style="margin-top:36px;color:var(--g4);line-height:1.7">
+      Tu lis ceci sur un ordinateur ? L'APK ne s'installe que sur un téléphone Android :
+      ouvre cette même page depuis le navigateur de ton téléphone, puis touche le bouton
+      ci-dessous. La <b>version PC</b> (plan, notes, streak) s'utilise directement ici,
+      sans rien installer.
+    </p>
+    <div style="margin-top:24px" class="reveal">
       <a class="cta" href="download/lifeos.apk" download>
-        Télécharger LifeOS <span class="sz">Android · 7 Mo · v4.1</span>
+        Télécharger LifeOS <span class="sz">Android · 7 Mo · v4.5</span>
       </a>
     </div>
     <p class="label reveal" style="margin-top:20px;color:var(--g4)">
-      Au premier focus, LifeOS demande deux autorisations (accès à l'usage + superposition) —
-      détaillées ci-dessous.
+      LifeOS demande trois autorisations (accès à l'usage, superposition, notifications) :
+      la visite guidée les met en place une par une au premier lancement.
     </p>
   </div>
 </section>
@@ -571,6 +581,7 @@
       <a href="app/">Version PC</a>
       <a href="#focus">Le verrou</a>
       <a href="#install">Installer</a>
+      <a href="confidentialite.html">Confidentialité</a>
     </div>
   </div>
 </footer>

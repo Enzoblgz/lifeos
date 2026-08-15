@@ -149,3 +149,28 @@ class BootReceiver : BroadcastReceiver() {
         }
     }
 }
+
+/* ===== Autorisation « notifications » — lue et réglée depuis la visite guidée ===== */
+
+/** Les notifications de LifeOS sont-elles autorisées ? (rappels de bloc) */
+fun notificationsAllowed(ctx: Context): Boolean =
+    androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+
+/** Ouvre la page « Notifications » de LifeOS ; repli sur la fiche de l'app. */
+fun openAppNotificationSettings(ctx: Context) {
+    try {
+        ctx.startActivity(
+            android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+        )
+    } catch (_: Exception) {
+        try {
+            ctx.startActivity(
+                android.content.Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:${ctx.packageName}")
+                )
+            )
+        } catch (_: Exception) {}
+    }
+}

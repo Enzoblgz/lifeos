@@ -1,3 +1,8 @@
+---
+created: "?"
+updated: 2026-07-20
+---
+
 # État LifeOS (téléphone)
 
 > Tiré le 13/07/2026 13:15 via `sync/pull.sh`. Ne pas éditer — regénéré à chaque pull.

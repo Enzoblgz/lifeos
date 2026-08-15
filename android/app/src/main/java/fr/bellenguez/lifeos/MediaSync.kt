@@ -31,6 +31,10 @@ import java.security.MessageDigest
 object MediaSync {
 
     private const val BUCKET = "media"
+
+    /** Au-delà, on n'envoie pas : le média reste lisible sur le téléphone, pas sur le web.
+     *  Sans ce garde-fou, une seule vidéo non compressée peut vider le quota de stockage. */
+    private const val MAX_UPLOAD = 25 * 1024 * 1024
     private val http = OkHttpClient()
     private val octet = "application/octet-stream".toMediaType()
 
@@ -69,10 +73,18 @@ object MediaSync {
      */
     fun push(ctx: Context, uri: String): String? {
         val s = Store.session() ?: return null
-        val bytes = try {
+        // Une image part toujours compressée : une photo de galerie n'a pas été réduite
+        // à la prise de vue, et c'est le bucket qui paierait la pleine résolution.
+        val bytes = compressedImage(ctx, Uri.parse(uri)) ?: try {
             ctx.contentResolver.openInputStream(Uri.parse(uri))?.use { it.readBytes() }
         } catch (e: Exception) { null } ?: return null
         if (bytes.isEmpty()) return null
+        // Garde-fou vidéo : une capture non compressée peut faire des centaines de Mo et
+        // vider à elle seule le quota de stockage. Au-delà, on garde le fichier en local.
+        if (bytes.size > MAX_UPLOAD) {
+            android.util.Log.w("LifeOS", "MediaSync: média de ${bytes.size / 1_000_000} Mo ignoré (trop lourd)")
+            return null
+        }
 
         val key = "${s.userId}/${sha(bytes)}${extOf(ctx, uri)}"
         return try {

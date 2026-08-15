@@ -89,6 +89,8 @@ fun PlanCalScreen(onChange: () -> Unit) {
     var newName by remember { mutableStateOf("") }
     var newNn by remember { mutableStateOf(false) }
     var newRec by remember { mutableStateOf("none") }
+    var newRi by remember { mutableIntStateOf(1) }              // tous les N
+    var newRd by remember { mutableStateOf(setOf<Int>()) }      // jours choisis, lundi = 0
     var editingEvent by remember { mutableStateOf<Long?>(null) } // appui long → édition
     // Récurrence façon Google Calendar : modifier/supprimer demande la portée —
     // cette occurrence seulement (la série est trouée via `exd`) ou toute la série.
@@ -118,7 +120,8 @@ fun PlanCalScreen(onChange: () -> Unit) {
     fun bump() { version++; onChange() }
 
     fun resetForm() {
-        newTime = ""; newName = ""; newNn = false; newRec = "none"; editingEvent = null
+        newTime = ""; newName = ""; newNn = false; newRec = "none"
+        newRi = 1; newRd = emptySet(); editingEvent = null
     }
 
 
@@ -163,8 +166,10 @@ fun PlanCalScreen(onChange: () -> Unit) {
                     if (action == "edit") {
                         // la série est trouée ce jour-là, un événement unique modifié la remplace
                         Store.detachOccurrence(id, selected, newTime.trim(), newName.trim(), newNn)
+                        Flash.show("Cette occurrence modifiée")
                     } else {
                         Store.excludeOccurrence(id, selected)
+                        Flash.show("Cette occurrence supprimée")
                     }
                     scopeAsk = null; resetForm(); bump()
                 }
@@ -175,10 +180,13 @@ fun PlanCalScreen(onChange: () -> Unit) {
                         // date d'origine : les occurrences passées ne disparaissent pas
                         Store.updateEvent(
                             id, orig.optString("d"),
-                            newTime.trim(), newName.trim(), newNn, newRec
+                            newTime.trim(), newName.trim(), newNn, newRec,
+                            newRi, newRd.sorted().joinToString(",")
                         )
+                        Flash.show("Série modifiée")
                     } else {
                         Store.removeEvent(id)
+                        Flash.show("Série supprimée")
                     }
                     scopeAsk = null; resetForm(); bump()
                 }
@@ -327,6 +335,9 @@ fun PlanCalScreen(onChange: () -> Unit) {
                                 newName = e.optString("n")
                                 newNn = e.optBoolean("nn")
                                 newRec = e.optString("rec", "none")
+                                newRi = e.optInt("ri", 1).coerceAtLeast(1)
+                                newRd = e.optString("rd").split(",")
+                                    .mapNotNull { d -> d.trim().toIntOrNull() }.toSet()
                             }
                         )
                         .then(
@@ -360,7 +371,9 @@ fun PlanCalScreen(onChange: () -> Unit) {
                                 if (e.optString("rec", "none") != "none") {
                                     scopeAsk = e.optLong("id") to "delete"
                                 } else {
-                                    Store.removeEvent(e.optLong("id")); bump()
+                                    Store.removeEvent(e.optLong("id"))
+                                    Flash.show("Événement supprimé")
+                                    bump()
                                 }
                             }
                             .padding(horizontal = 9.dp, vertical = 4.dp)
@@ -406,6 +419,68 @@ fun PlanCalScreen(onChange: () -> Unit) {
                             .padding(horizontal = 12.dp, vertical = 9.dp)
                     )
                 }
+
+                /* ----- Récurrence personnalisée, façon Google Agenda -----
+                   « tous les N jours/semaines/mois », et pour une répétition hebdomadaire,
+                   les jours exacts. Rien ne s'affiche tant que le bloc ne se répète pas. */
+                if (newRec != "none") {
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("TOUS LES", color = Bw.G4, fontSize = 10.sp, letterSpacing = 2.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "−", color = Bw.White, fontSize = 16.sp, textAlign = TextAlign.Center,
+                            modifier = Modifier.border(1.dp, Bw.G3)
+                                .clickable { if (newRi > 1) newRi-- }
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                        Text(
+                            "$newRi", color = Bw.White, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center, modifier = Modifier.width(38.dp)
+                        )
+                        Text(
+                            "+", color = Bw.White, fontSize = 16.sp, textAlign = TextAlign.Center,
+                            modifier = Modifier.border(1.dp, Bw.G3)
+                                .clickable { if (newRi < 30) newRi++ }
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            when (newRec) {
+                                "daily" -> if (newRi > 1) "JOURS" else "JOUR"
+                                "weekly" -> if (newRi > 1) "SEMAINES" else "SEMAINE"
+                                else -> if (newRi > 1) "MOIS" else "MOIS"
+                            },
+                            color = Bw.G4, fontSize = 10.sp, letterSpacing = 2.sp
+                        )
+                    }
+                    if (newRec == "weekly") {
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            FR_DAYS.forEachIndexed { idx, d ->
+                                val on = idx in newRd
+                                Text(
+                                    d, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    color = if (on) Bw.Black else Bw.G4,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .then(if (on) Modifier.background(Bw.White) else Modifier.border(1.dp, Bw.G3))
+                                        .clickable {
+                                            newRd = if (on) newRd - idx else newRd + idx
+                                        }
+                                        .padding(vertical = 8.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (newRd.isEmpty()) "Aucun jour choisi : le bloc garde le jour de sa date."
+                            else "Se répète les jours en blanc.",
+                            color = Bw.G4, fontSize = 10.sp
+                        )
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 BwButton(
                     if (editingEvent != null) "Modifier l'événement" else "Ajouter le ${frDate(selected)}",
@@ -413,7 +488,11 @@ fun PlanCalScreen(onChange: () -> Unit) {
                 ) {
                     val id = editingEvent
                     if (id == null) {
-                        Store.addEvent(selected, newTime.trim(), newName.trim(), newNn, newRec)
+                        Store.addEvent(
+                            selected, newTime.trim(), newName.trim(), newNn, newRec,
+                            newRi, newRd.sorted().joinToString(",")
+                        )
+                        Flash.show("Événement ajouté")
                         resetForm(); bump()
                     } else {
                         val orig = events.find { it.optLong("id") == id }
@@ -421,7 +500,11 @@ fun PlanCalScreen(onChange: () -> Unit) {
                             // série récurrente → demander la portée (le formulaire reste rempli)
                             scopeAsk = id to "edit"
                         } else {
-                            Store.updateEvent(id, selected, newTime.trim(), newName.trim(), newNn, newRec)
+                            Store.updateEvent(
+                                id, selected, newTime.trim(), newName.trim(), newNn, newRec,
+                                newRi, newRd.sorted().joinToString(",")
+                            )
+                            Flash.show("Événement modifié")
                             resetForm(); bump()
                         }
                     }
@@ -478,7 +561,13 @@ fun PlanCalScreen(onChange: () -> Unit) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable { Store.toggleCalendar(c.id); calVersion++ }
+                                .clickable {
+                                    Store.toggleCalendar(c.id)
+                                    Flash.show(
+                                        if (on) "${'$'}{c.name} masqué" else "${'$'}{c.name} affiché"
+                                    )
+                                    calVersion++
+                                }
                                 .padding(vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {

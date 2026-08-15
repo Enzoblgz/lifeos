@@ -646,7 +646,7 @@ fun StreakScreen(refresh: Int, onChange: () -> Unit) {
         Column(Modifier.fillMaxWidth().border(1.dp, Bw.G2).padding(18.dp)) {
             Text(
                 "JOUR COMPLET = tous les blocs NN cochés.\n" +
-                    "JOUR RATÉ = streak à zéro, +15 min de renfo le lendemain (cumul max +45).\n" +
+                    "JOUR RATÉ = streak à zéro.\n" +
                     "Vérification automatique chaque matin : NN d'hier non cochés = streak à 0.\n" +
                     "Reporter un bloc NN à demain = streak à 0 aussi.\n" +
                     "Pas d'excuse. Pas de négociation.",

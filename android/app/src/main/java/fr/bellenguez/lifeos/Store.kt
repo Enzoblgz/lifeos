@@ -90,12 +90,16 @@ object Store {
         (0 until arr.length()).map { arr.getJSONObject(it) }
     } catch (e: Exception) { emptyList() }
 
-    fun addEvent(date: String, time: String, name: String, nn: Boolean = false, rec: String = "none") {
+    fun addEvent(
+        date: String, time: String, name: String, nn: Boolean = false, rec: String = "none",
+        ri: Int = 1, rd: String = ""
+    ) {
         val arr = JSONArray(sp.getString("events", "[]"))
         arr.put(
             JSONObject()
                 .put("id", System.currentTimeMillis())
                 .put("d", date).put("t", time).put("n", name).put("nn", nn).put("rec", rec)
+                .put("ri", ri).put("rd", rd)
         )
         putRaw("events", arr.toString())
     }
@@ -117,13 +121,17 @@ object Store {
         saveLauncherLayout(out.toString())
     }
 
-    fun updateEvent(id: Long, date: String, time: String, name: String, nn: Boolean, rec: String) {
+    fun updateEvent(
+        id: Long, date: String, time: String, name: String, nn: Boolean, rec: String,
+        ri: Int = 1, rd: String = ""
+    ) {
         val out = JSONArray()
         events().forEach {
             if (it.optLong("id") == id) {
                 // mutation en place : les champs annexes (exd = occurrences exclues…)
                 // survivent à l'édition
                 it.put("d", date).put("t", time).put("n", name).put("nn", nn).put("rec", rec)
+                    .put("ri", ri).put("rd", rd)
             }
             out.put(it)
         }
@@ -233,10 +241,16 @@ object Store {
                     // un jour passé peut contenir des ids ou d'anciens index : on accepte les deux
                     val done = sp.getStringSet("checks-$key", emptySet())!!
                         .mapNotNull { it.toLongOrNull() }.toSet()
-                    val nnOk = blocks.withIndex().all { (i, b) ->
-                        !b.nn || b.id in done || i.toLong() in done
+                    fun checked(i: Int, b: Block) = b.id in done || i.toLong() in done
+                    // Une journée SANS aucun bloc non négociable passait toute seule :
+                    // `all { !b.nn || … }` est vrai par défaut quand aucun bloc n'est NN.
+                    // Résultat, une journée où rien n'était coché faisait quand même +1 et
+                    // le streak ne retombait jamais. Faute de NN, on exige la journée entière.
+                    val hasNn = blocks.any { it.nn }
+                    val ok = blocks.withIndex().all { (i, b) ->
+                        if (hasNn) !b.nn || checked(i, b) else checked(i, b)
                     }
-                    if (nnOk) {
+                    if (ok) {
                         sp.edit().putBoolean("valid-$key", true).apply()
                         streak = streak + 1
                     } else {
@@ -393,6 +407,9 @@ object Store {
     // ----- Onboarding (device-local : chaque appareil fait son propre réglage) -----
     fun onboarded(): Boolean = sp.getBoolean("dev_onboarded", false)
     fun setOnboarded() = sp.edit().putBoolean("dev_onboarded", true).apply()
+
+    /** Rejouer la visite : utile pour la revoir, et indispensable pour la tester. */
+    fun clearOnboarded() = sp.edit().putBoolean("dev_onboarded", false).apply()
 
     // ----- Export / import pour la sync -----
     // dev_ = réglages propres à l'appareil (onboarding, permissions), jamais synchronisés.

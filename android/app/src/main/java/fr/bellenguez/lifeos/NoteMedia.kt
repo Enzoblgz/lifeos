@@ -412,3 +412,63 @@ private fun exportDrawing(ctx: Context, strokes: List<Stroke2>, w: Int, h: Int):
         uri.toString()
     } catch (e: Exception) { null }
 }
+
+/* ===== Compression des images =====
+   LifeOS affiche toute pièce jointe EN NOIR ET BLANC, sur la largeur d'un téléphone.
+   Garder le JPEG brut de l'appareil photo (3 à 5 Mo, pleine résolution, en couleur) n'a
+   donc aucun intérêt visible : c'est du stockage et de la bande passante jetés par la
+   fenêtre, chez l'utilisateur comme dans le bucket. On ramène à 1600 px de côté et
+   JPEG 80 — soit ~10 à 20 fois moins lourd, sans différence à l'écran.
+
+   Les PNG sont laissés intacts : ce sont les dessins de l'app, ils ont de la transparence
+   (le JPEG la remplacerait par du noir) et ils sont déjà légers. */
+
+private const val IMG_MAX_PX = 1600
+private const val IMG_QUALITY = 80
+
+/** Le contenu compressé d'une image, ou null si ce n'est pas une image à recompresser. */
+fun compressedImage(ctx: Context, uri: Uri): ByteArray? {
+    val mime = try { ctx.contentResolver.getType(uri) } catch (e: Exception) { null } ?: return null
+    if (!mime.startsWith("image/") || mime.contains("png")) return null
+    return try {
+        // 1er passage : lire les dimensions sans charger l'image en mémoire
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        ctx.contentResolver.openInputStream(uri)?.use {
+            android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+        }
+        val (w, h) = bounds.outWidth to bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+
+        // 2e passage : décoder déjà réduit (inSampleSize), sinon une photo 50 Mpx explose la mémoire
+        var sample = 1
+        while (w / (sample * 2) >= IMG_MAX_PX || h / (sample * 2) >= IMG_MAX_PX) sample *= 2
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+        val src = ctx.contentResolver.openInputStream(uri)?.use {
+            android.graphics.BitmapFactory.decodeStream(it, null, opts)
+        } ?: return null
+
+        // mise à l'échelle fine jusqu'au côté maximal
+        val big = maxOf(src.width, src.height)
+        val out = if (big > IMG_MAX_PX) {
+            val r = IMG_MAX_PX.toFloat() / big
+            Bitmap.createScaledBitmap(src, (src.width * r).toInt(), (src.height * r).toInt(), true)
+        } else src
+
+        val bos = java.io.ByteArrayOutputStream()
+        out.compress(Bitmap.CompressFormat.JPEG, IMG_QUALITY, bos)
+        if (out !== src) out.recycle()
+        src.recycle()
+        bos.toByteArray()
+    } catch (e: Exception) {
+        android.util.Log.w("LifeOS", "compressedImage", e)
+        null
+    }
+}
+
+/** Réécrit sur place la photo qu'on vient de prendre, en version allégée. */
+fun shrinkInPlace(ctx: Context, f: File) {
+    val bytes = compressedImage(ctx, mediaUri(ctx, f)) ?: return
+    if (bytes.isNotEmpty() && bytes.size < f.length()) {
+        try { FileOutputStream(f).use { it.write(bytes) } } catch (_: Exception) {}
+    }
+}

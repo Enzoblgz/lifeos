@@ -189,3 +189,23 @@ object Supa {
         } catch (_: Exception) { false }
     }
 }
+
+/* ===== Suppression de compte (exigence Google Play) =====
+   Appelle la fonction `delete_own_account` (security definer, cf. supabase/account-deletion.sql).
+   La clé d'administration n'est donc JAMAIS embarquée dans l'APK : la fonction s'exécute
+   côté serveur et ne peut effacer que le compte de l'appelant. */
+fun deleteOwnAccount(): Boolean {
+    val s = Store.session() ?: return false
+    return try {
+        val req = okhttp3.Request.Builder()
+            .url("${Supa.URL}/rest/v1/rpc/delete_own_account")
+            .header("apikey", Supa.ANON)
+            .header("Authorization", "Bearer ${s.access}")
+            .header("Content-Type", "application/json")
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .build()
+        okhttp3.OkHttpClient().newCall(req).execute().use { it.isSuccessful }
+    } catch (e: Exception) {
+        android.util.Log.w("LifeOS", "deleteOwnAccount", e); false
+    }
+}

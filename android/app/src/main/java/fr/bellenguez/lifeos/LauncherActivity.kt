@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -185,9 +186,26 @@ class LauncherActivity : ComponentActivity() {
         if (Store.focusActive()) startActivity(Intent(this, BlockerActivity::class.java))
     }
 
+    /**
+     * Oublie les widgets dont le fournisseur n'existe plus (app désinstallée, id périmé).
+     * Ils ne se dessinaient jamais mais gardaient leur place dans la grille et faisaient
+     * répéter à AppWidgetService « cannot find widget for appWidgetId=… » toutes les 10 s.
+     * Appelé après `startListening()` : avant, l'hôte n'est pas prêt et un widget valide
+     * pourrait être pris pour un mort.
+     */
+    private fun purgeDeadWidgets() {
+        val all = Store.widgets()
+        val dead = all.filter { awm.getAppWidgetInfo(it.optInt("id")) == null }
+        if (dead.isEmpty()) return
+        dead.forEach { runCatching { widgetHost.deleteAppWidgetId(it.optInt("id")) } }
+        Store.saveWidgets(all - dead.toSet())
+        widgetsVersion.intValue++
+    }
+
     override fun onStart() {
         super.onStart()
         try { widgetHost.startListening() } catch (_: Exception) {}
+        runCatching { purgeDeadWidgets() }
     }
 
     override fun onStop() {
@@ -245,12 +263,14 @@ class LauncherActivity : ComponentActivity() {
         Store.saveWidgets(list)
         widgetsVersion.intValue++
         pendingWidgetId = -1
+        Flash.show("Widget ajouté")
     }
 
     fun removeWidget(id: Int) {
         try { widgetHost.deleteAppWidgetId(id) } catch (_: Exception) {}
         Store.saveWidgets(Store.widgets().filter { it.optInt("id") != id })
         widgetsVersion.intValue++
+        Flash.show("Widget retiré")
     }
 
     /** Déplace/redimensionne sur la grille, borné 4×3 (chevauchement autorisé : liberté totale). */
@@ -474,6 +494,11 @@ private fun LauncherScreen() {
     var menuFor by remember { mutableStateOf<String?>(null) }
     var shortcutsFor by remember { mutableStateOf<String?>(null) } // raccourcis d'une app
     var widgetPkg by remember { mutableStateOf<String?>(null) }    // widgets d'une app seulement
+    var askDelete by remember { mutableStateOf(false) }             // suppression de compte
+    var deleteWord by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf(false) }
+    var widgetAppPick by remember { mutableStateOf<String?>(null) } // app choisie dans le sélecteur
+    var widgetSearch by remember { mutableStateOf("") }             // recherche d'app du sélecteur
     var pickFolderFor by remember { mutableStateOf<String?>(null) }
     var newFolderName by remember { mutableStateOf("") }
     var layoutVersion by remember { mutableIntStateOf(0) }
@@ -488,7 +513,7 @@ private fun LauncherScreen() {
         if (!homeSigSeen) { homeSigSeen = true; return@LaunchedEffect }
         section = null; showAll = false; showAnkiPicker = false; showClockPicker = false
         menuFor = null; pickFolderFor = null; showPerms = false; blockMenu = null; editWidget = null
-        shortcutsFor = null; widgetPkg = null
+        shortcutsFor = null; widgetPkg = null; widgetAppPick = null; widgetSearch = ""
     }
 
     // le launcher tourne sans fin : le passage à minuit doit déclencher l'audit du streak
@@ -518,10 +543,14 @@ private fun LauncherScreen() {
         val arr = layout()
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            if (o.optString("type") == "app" && o.optString("pkg") == pkg) return
+            if (o.optString("type") == "app" && o.optString("pkg") == pkg) {
+                Flash.show("Déjà à l'accueil")
+                return
+            }
         }
         arr.put(JSONObject().put("type", "app").put("pkg", pkg))
         saveLayout(arr); layoutVersion++
+        Flash.show("Épinglé à l'accueil")
     }
 
     fun unpin(pkg: String) {
@@ -537,6 +566,7 @@ private fun LauncherScreen() {
             out.put(o)
         }
         saveLayout(out); layoutVersion++
+        Flash.show("Retiré de l'accueil")
     }
 
     fun addToFolder(pkg: String, folderName: String) {
@@ -551,9 +581,13 @@ private fun LauncherScreen() {
             arr.put(folder)
         }
         val apps = folder!!.getJSONArray("apps")
-        for (j in 0 until apps.length()) if (apps.getString(j) == pkg) return
+        for (j in 0 until apps.length()) if (apps.getString(j) == pkg) {
+            Flash.show("Déjà dans $folderName")
+            return
+        }
         apps.put(pkg)
         saveLayout(arr); layoutVersion++
+        Flash.show("Ajouté à $folderName")
     }
 
     fun removeFolder(name: String) {
@@ -564,6 +598,7 @@ private fun LauncherScreen() {
             out.put(o)
         }
         saveLayout(out); layoutVersion++
+        Flash.show("Dossier supprimé")
         if (openFolder == name) openFolder = null
     }
 
@@ -663,6 +698,7 @@ private fun LauncherScreen() {
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .tourAnchor(tourState, "focus_btn")
                     .border(1.dp, Bw.White)
                     .clickable { startFocusOn(target) }
                     .padding(vertical = 12.dp)
@@ -684,7 +720,8 @@ private fun LauncherScreen() {
             if (blocks.isNotEmpty()) {
                 item {
                     Row(
-                        Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                            .tourAnchor(tourState, "today"),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Label("Aujourd'hui")
@@ -810,23 +847,33 @@ private fun LauncherScreen() {
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
-                if (widgets.isEmpty()) {
+                // Un widget dont le fournisseur a disparu ne se dessine jamais. S'il reste
+                // dans la liste, il réserve quand même ses lignes → un grand trou noir sous
+                // « WIDGETS ». On ne garde que les vivants, et la grille est calculée sur EUX.
+                val live = remember(wVersion, pkgVersion) {
+                    widgets.filter { act.awm.getAppWidgetInfo(it.optInt("id")) != null }
+                }
+                if (live.isEmpty()) {
                     Text("Aucun widget. Touche + AJOUTER.", color = Bw.G4, fontSize = 12.sp)
                 } else {
                     val editing = editWidget
                     // Compaction : on ne réserve que les lignes réellement occupées.
                     // Le bloc se cale en haut (on retire les lignes vides au-dessus) et
                     // s'arrête à la dernière ligne utilisée — pas de place gaspillée.
-                    val rowStart = widgets.minOf { it.optInt("r") }
-                    val rowEnd = widgets.maxOf { it.optInt("r") + it.optInt("h", 1) }
+                    val rowStart = live.minOf { it.optInt("r") }
+                    val rowEnd = live.maxOf { it.optInt("r") + it.optInt("h", 1) }
                     val usedRows = (rowEnd - rowStart).coerceAtLeast(1)
                     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
                         val cellW = maxWidth / 4
                         val cellH = 92.dp
                         Box(Modifier.fillMaxWidth().height(cellH * usedRows)) {
-                            widgets.forEach { wo ->
+                            live.forEach { wo ->
                                 val id = wo.optInt("id")
                                 val info = act.awm.getAppWidgetInfo(id) ?: return@forEach
+                                // clé explicite : sans elle Compose peut recycler la vue d'un
+                                // widget pour un autre id (la factory ne rejoue pas) et on se
+                                // retrouve avec le mauvais widget à la mauvaise place.
+                                androidx.compose.runtime.key(id) {
                                 Box(
                                     Modifier
                                         .offset(
@@ -843,9 +890,22 @@ private fun LauncherScreen() {
                                             else Modifier
                                         )
                                 ) {
+                                    // La taille doit être ANNONCÉE au fournisseur : sans ça
+                                    // il continue de dessiner pour ses dimensions d'origine
+                                    // et le contenu reste rogné après un redimensionnement.
+                                    val wDp = cellW.value * wo.optInt("w", 1)
+                                    val hDp = cellH.value * wo.optInt("h", 1)
                                     AndroidView(
                                         factory = { c ->
                                             act.widgetHost.createView(c.applicationContext, id, info)
+                                        },
+                                        update = { view ->
+                                            runCatching {
+                                                view.updateAppWidgetSize(
+                                                    android.os.Bundle(),
+                                                    wDp.toInt(), hDp.toInt(), wDp.toInt(), hDp.toInt()
+                                                )
+                                            }
                                         },
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -859,6 +919,7 @@ private fun LauncherScreen() {
                                             .clickable { editWidget = if (editing == id) null else id }
                                             .padding(horizontal = 7.dp, vertical = 3.dp)
                                     )
+                                }
                                 }
                             }
                         }
@@ -1020,6 +1081,36 @@ private fun LauncherScreen() {
                     "streak" -> StreakScreen(dataVersion, onChange = onChange)
                 }
             }
+            // La visite guidée reste rejouable : on ne comprend pas tout du premier coup,
+            // et sans ça elle serait invérifiable une fois l'app installée.
+            // Suppression de compte : obligatoire pour publier sur Google Play dès qu'une
+            // app permet de créer un compte. Doit exister dans l'app ET sur le web.
+            if (s == "streak" && Store.session() != null) {
+                Text(
+                    "SUPPRIMER MON COMPTE",
+                    color = Bw.G4, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { askDelete = true }
+                        .padding(vertical = 12.dp)
+                )
+            }
+            if (s == "streak") {
+                Text(
+                    "REVOIR LA VISITE GUIDÉE",
+                    color = Bw.G4, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            Store.clearOnboarded()
+                            onboarded = false
+                            section = null
+                        }
+                        .padding(vertical = 12.dp)
+                )
+            }
             Text(
                 "FERMER",
                 color = Bw.G4, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp,
@@ -1045,6 +1136,7 @@ private fun LauncherScreen() {
             var confirmPostpone by remember(i) { mutableStateOf(false) }
             fun postpone() {
                 Store.postponeEventToTomorrow(b.id)
+                Flash.show("Reporté à demain")
                 blockMenu = null
                 dataVersion++; pushAsync()
             }
@@ -1118,6 +1210,7 @@ private fun LauncherScreen() {
                             .fillMaxWidth()
                             .clickable {
                                 Store.putRaw("clock_shortcut", pkg)
+                                Flash.show("Horloge → ${label.lowercase()}")
                                 showClockPicker = false
                             }
                             .padding(vertical = 9.dp)
@@ -1129,41 +1222,117 @@ private fun LauncherScreen() {
         }
     }
 
-    /* ----- Overlay : choix d'un widget (toutes les apps, ou une seule via le menu app) ----- */
+    /* ----- Overlay : choix d'un widget, en DEUX temps -----
+       Une liste à plat de tous les widgets du téléphone est illisible : on ne sait pas à
+       quelle app appartient « Analyse des cartes ». On cherche donc une app, on la touche,
+       puis on choisit parmi SES widgets. Entrer par le menu d'une app saute la 1re étape. */
     if (showAnkiPicker) {
         val act = ctx as LauncherActivity
-        val filter = widgetPkg
-        val providers = remember(filter) {
+        // widgetPkg vient du menu d'une app → on ouvre directement sur ses widgets
+        val chosen = widgetPkg ?: widgetAppPick
+        val byApp = remember(pkgVersion) {
             act.awm.installedProviders
-                .filter { filter == null || it.provider.packageName == filter }
+                .groupBy { it.provider.packageName }
+                .toList()
+                .sortedBy { (pkg, _) -> (labelOf[pkg] ?: pkg).lowercase() }
+        }
+        val providers = remember(chosen, pkgVersion) {
+            act.awm.installedProviders
+                .filter { it.provider.packageName == chosen }
                 .sortedBy { it.loadLabel(pm).lowercase() }
         }
-        Column(Modifier.fillMaxSize().background(Bw.Black).windowInsetsPadding(WindowInsets.systemBars).padding(24.dp)) {
+
+        fun closePicker() {
+            showAnkiPicker = false; widgetPkg = null; widgetAppPick = null; widgetSearch = ""
+        }
+
+        Column(
+            Modifier.fillMaxSize().background(Bw.Black)
+                .windowInsetsPadding(WindowInsets.systemBars).imePadding().padding(24.dp)
+        ) {
             Spacer(Modifier.height(30.dp))
-            Label(
-                if (filter == null) "Choisir un widget"
-                else "Widgets — ${(labelOf[filter] ?: filter).lowercase()}",
-                color = Bw.White
-            )
-            Spacer(Modifier.height(10.dp))
-            if (providers.isEmpty()) {
-                Text("Cette app ne fournit aucun widget.", color = Bw.G4, fontSize = 13.sp)
-            }
-            LazyColumn(Modifier.weight(1f)) {
-                items(providers) { info ->
-                    Text(
-                        info.loadLabel(pm).lowercase() + "  ·  " + info.provider.packageName.substringAfterLast('.'),
-                        color = Bw.G5, fontSize = 16.sp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                act.addWidget(info); showAnkiPicker = false; widgetPkg = null
-                            }
-                            .padding(vertical = 10.dp)
-                    )
+
+            if (chosen == null) {
+                /* ----- Étape 1 : quelle app ? ----- */
+                Label("Widgets — choisir une app", color = Bw.White)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = widgetSearch, onValueChange = { widgetSearch = it },
+                    label = { Text("CHERCHER UNE APP", fontSize = 10.sp, letterSpacing = 2.sp) },
+                    modifier = Modifier.fillMaxWidth(), colors = bwFieldColors(),
+                    textStyle = TextStyle(fontSize = 15.sp)
+                )
+                Spacer(Modifier.height(6.dp))
+                val shown = byApp.filter { (pkg, _) ->
+                    widgetSearch.isBlank() ||
+                        (labelOf[pkg] ?: pkg).contains(widgetSearch, ignoreCase = true)
+                }
+                if (shown.isEmpty()) {
+                    Text("Aucune app ne correspond.", color = Bw.G4, fontSize = 13.sp)
+                }
+                LazyColumn(Modifier.weight(1f)) {
+                    items(shown) { (pkg, list) ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { widgetAppPick = pkg }
+                                .padding(vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                (labelOf[pkg] ?: pkg).lowercase(),
+                                color = Bw.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                "${list.size}",
+                                color = Bw.G4, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.border(1.dp, Bw.G3)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                /* ----- Étape 2 : lequel de ses widgets ? ----- */
+                Label("Widgets — ${(labelOf[chosen] ?: chosen).lowercase()}", color = Bw.White)
+                Spacer(Modifier.height(10.dp))
+                if (providers.isEmpty()) {
+                    Text("Cette app ne fournit aucun widget.", color = Bw.G4, fontSize = 13.sp)
+                }
+                LazyColumn(Modifier.weight(1f)) {
+                    items(providers) { info ->
+                        val d = ctx.resources.displayMetrics.density
+                        val wc = (((info.minWidth / d) / 90f) + 0.999f).toInt().coerceIn(1, 4)
+                        val hc = (((info.minHeight / d) / 92f) + 0.999f).toInt().coerceIn(1, 3)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { act.addWidget(info); closePicker() }
+                                .padding(vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                info.loadLabel(pm).lowercase(),
+                                color = Bw.White, fontSize = 16.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            // taille annoncée : on sait ce qu'on pose avant de le poser
+                            Text(
+                                "$wc×$hc",
+                                color = Bw.G4, fontSize = 10.sp, fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                // retour à la liste des apps — sauf si on est entré par le menu d'une app
+                if (widgetPkg == null) {
+                    BwButton("← Choisir une autre app", ghost = true) { widgetAppPick = null }
+                    Spacer(Modifier.height(8.dp))
                 }
             }
-            BwButton("Fermer") { showAnkiPicker = false; widgetPkg = null }
+
+            BwButton("Fermer") { closePicker() }
             Spacer(Modifier.height(14.dp))
         }
     }
@@ -1244,7 +1413,13 @@ private fun LauncherScreen() {
             BwButton(
                 if (inWhitelist) "Autorisée en focus — retirer" else "Autoriser pendant le focus",
                 ghost = true
-            ) { Store.toggleWhitelist(pkg); menuFor = null }
+            ) {
+                Store.toggleWhitelist(pkg)
+                Flash.show(
+                    if (inWhitelist) "Bloquée pendant le focus" else "Autorisée pendant le focus"
+                )
+                menuFor = null
+            }
             Spacer(Modifier.height(10.dp))
             BwButton("Épingler à l'accueil", ghost = true) { pinApp(pkg); menuFor = null }
             Spacer(Modifier.height(10.dp))
@@ -1352,7 +1527,64 @@ private fun LauncherScreen() {
         TourOverlay(
             state = tourState,
             onOpenPlan = { Store.setOnboarded(); onboarded = true; goPlanAfterOnb = true },
-            onFinish = { Store.setOnboarded(); onboarded = true }
+            onFinish = { Store.setOnboarded(); onboarded = true },
+            // le bloc créé pendant la visite doit apparaître derrière le voile, tout de suite
+            onDataChanged = { dataVersion++; pushAsync() }
         )
     }
+
+    /* ----- Suppression de compte : définitive, donc confirmée en toutes lettres ----- */
+    if (askDelete) {
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Bw.Black)
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .imePadding()
+                .padding(28.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Label("Supprimer mon compte", color = Bw.White)
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "Ton compte, tes blocs, tes notes et leurs pièces jointes seront effacés " +
+                    "définitivement. Aucune copie n'est conservée, il n'y a pas de retour " +
+                    "en arrière.",
+                color = Bw.G5, fontSize = 14.sp, lineHeight = 21.sp
+            )
+            Spacer(Modifier.height(18.dp))
+            Text("Écris SUPPRIMER pour confirmer.", color = Bw.G4, fontSize = 12.sp)
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = deleteWord, onValueChange = { deleteWord = it },
+                modifier = Modifier.fillMaxWidth(), colors = bwFieldColors(),
+                textStyle = TextStyle(fontSize = 15.sp)
+            )
+            Spacer(Modifier.height(18.dp))
+            BwButton(
+                if (deleting) "Suppression…" else "Supprimer définitivement",
+                enabled = deleteWord.trim().uppercase() == "SUPPRIMER" && !deleting
+            ) {
+                deleting = true
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) { deleteOwnAccount() }
+                    deleting = false
+                    if (ok) {
+                        Store.clearSession()
+                        askDelete = false; deleteWord = ""
+                        Flash.show("Compte supprimé")
+                        section = null
+                    } else {
+                        Flash.show("Échec de la suppression")
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            BwButton("Annuler", ghost = true) { askDelete = false; deleteWord = "" }
+        }
+    }
+
+    /* ----- Retours d'action (« c'est fait ») — toujours en dernier : au-dessus de tout ----- */
+    FlashHost()
 }

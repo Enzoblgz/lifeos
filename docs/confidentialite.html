@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LifeOS — Confidentialité</title>
+<meta name="description" content="Ce que LifeOS collecte, pourquoi, où c'est stocké, et comment tout supprimer.">
+<style>
+  :root{--black:#000;--white:#fff;--g2:#161616;--g3:#333;--g4:#666;--g5:#999;
+    --sans:"Helvetica Neue",Helvetica,Arial,sans-serif}
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:var(--black);color:var(--white);font-family:var(--sans);line-height:1.65;
+    -webkit-font-smoothing:antialiased}
+  .wrap{max-width:720px;margin:0 auto;padding:64px 24px 96px}
+  a{color:inherit}
+  h1{font-size:clamp(30px,6vw,46px);font-weight:900;letter-spacing:-.02em;line-height:1.05}
+  h2{font-size:15px;font-weight:900;letter-spacing:2px;text-transform:uppercase;margin:44px 0 12px}
+  p,li{color:var(--g5);font-size:15px}
+  ul{margin:10px 0 0 18px}
+  li{margin-bottom:8px}
+  b{color:var(--white)}
+  .label{font-size:10px;letter-spacing:3px;text-transform:uppercase;color:var(--g4);font-weight:700}
+  .box{border:1px solid var(--g3);padding:20px;margin-top:16px}
+  table{width:100%;border-collapse:collapse;margin-top:14px;font-size:14px}
+  th,td{border:1px solid var(--g2);padding:10px 12px;text-align:left;vertical-align:top}
+  th{color:var(--white);font-size:11px;letter-spacing:2px;text-transform:uppercase}
+  td{color:var(--g5)}
+  .back{display:inline-block;margin-bottom:28px;font-size:11px;letter-spacing:2px;
+    text-transform:uppercase;color:var(--g4);font-weight:700}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="./">← LifeOS</a>
+  <p class="label">Dernière mise à jour : 6 août 2026</p>
+  <h1>Confidentialité.</h1>
+
+  <p style="margin-top:20px">LifeOS est une application personnelle éditée par un particulier.
+  Elle n'affiche <b>aucune publicité</b>, ne contient <b>aucun traqueur</b>, et ne revend
+  <b>aucune donnée</b>. Ce qui suit décrit exactement ce qui est stocké et où.</p>
+
+  <h2>Ce qui est collecté</h2>
+  <table>
+    <tr><th>Donnée</th><th>Pourquoi</th></tr>
+    <tr><td>Adresse e-mail</td><td>Créer ton compte et te reconnecter. C'est la seule donnée personnelle demandée.</td></tr>
+    <tr><td>Contenu de l'app : blocs, événements, notes, listes, streak</td><td>Les retrouver sur ton téléphone et sur ordinateur.</td></tr>
+    <tr><td>Pièces jointes des notes : photos, dessins, mémos vocaux</td><td>Les afficher sur tes autres appareils. Stockées dans un espace privé, accessible à toi seul.</td></tr>
+  </table>
+
+  <h2>Ce qui ne quitte jamais ton téléphone</h2>
+  <ul>
+    <li><b>Tes agendas externes</b> (Google, Samsung, Outlook) sont lus en <b>lecture seule</b>
+    et affichés localement. Ils ne sont ni copiés, ni envoyés, ni stockés.</li>
+    <li><b>La liste de tes applications</b> et leur usage : tout reste sur l'appareil.</li>
+    <li><b>Tes réglages d'écran d'accueil</b> (apps épinglées, dossiers, widgets).</li>
+    <li>Les vidéos et fichiers volumineux, qui restent locaux.</li>
+  </ul>
+
+  <h2>Les autorisations Android, une par une</h2>
+  <table>
+    <tr><th>Autorisation</th><th>À quoi elle sert</th></tr>
+    <tr><td>Accès aux données d'usage</td><td>Savoir quelle application est au premier plan pour refermer le verrou de focus. Aucune statistique n'est transmise.</td></tr>
+    <tr><td>Superposition</td><td>Afficher l'écran de verrouillage par-dessus l'app que tu viens d'ouvrir.</td></tr>
+    <tr><td>Notifications</td><td>Te rappeler tes blocs à l'heure prévue.</td></tr>
+    <tr><td>Calendrier (lecture)</td><td>Afficher tes rendez-vous existants dans le plan. Jamais de modification, jamais d'envoi.</td></tr>
+    <tr><td>Micro</td><td>Uniquement quand tu enregistres un mémo vocal dans une note.</td></tr>
+    <tr><td>Liste des applications</td><td>Afficher tes apps dans le launcher et gérer la liste blanche du focus.</td></tr>
+  </table>
+
+  <h2>Où c'est stocké</h2>
+  <p>Sur ton appareil, et — si tu crées un compte — chez <b>Supabase</b>, qui héberge la base
+  de données et les fichiers. Les accès sont cloisonnés par compte : personne d'autre que toi
+  ne peut lire tes données, y compris via l'application.</p>
+  <p style="margin-top:10px">Sans compte, LifeOS fonctionne entièrement hors ligne et
+  <b>rien n'est envoyé</b>.</p>
+
+  <h2>Supprimer ton compte et tes données</h2>
+  <div class="box">
+    <p><b>Depuis l'application</b> — section STREAK, puis « Supprimer mon compte ».</p>
+    <p style="margin-top:10px"><b>Depuis un ordinateur</b> — connecte-toi sur
+    <a href="app/">la version PC</a>, puis « Supprimer mon compte » en bas de page.</p>
+    <p style="margin-top:10px">La suppression est <b>immédiate et définitive</b> : compte,
+    contenu et pièces jointes sont effacés. Aucune copie n'est conservée, aucun délai de
+    rétention. Il n'y a pas de retour en arrière.</p>
+  </div>
+
+  <h2>Tes droits</h2>
+  <p>Conformément au RGPD, tu peux accéder à tes données, les corriger (directement dans
+  l'app) et les effacer (ci-dessus). Pour toute question ou demande, écris à
+  <b>enzo.bellenguez@gmail.com</b>.</p>
+
+  <h2>Mineurs</h2>
+  <p>LifeOS n'est pas destinée aux enfants de moins de 13 ans et ne collecte sciemment
+  aucune donnée les concernant.</p>
+
+  <h2>Modifications</h2>
+  <p>Toute évolution de cette page sera datée en haut. Les changements importants seront
+  signalés dans l'application.</p>
+</div>
+</body>
+</html>

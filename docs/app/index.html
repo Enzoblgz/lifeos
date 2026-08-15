@@ -2,7 +2,18 @@
 <html lang="fr">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<!-- Installable sur l'écran d'accueil. C'est le SEUL LifeOS possible sur iPhone : iOS
+     interdit de remplacer l'écran d'accueil et de bloquer les autres apps. Ici on couvre
+     ce qui est faisable — plan, calendrier, notes, streak — sans App Store ni compte payant.
+     Sur iPhone : Safari → Partager → « Sur l'écran d'accueil ». -->
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LifeOS">
+<link rel="apple-touch-icon" href="icon-512.png">
 <title>LIFEOS</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
@@ -101,6 +112,7 @@
     <div class="right">
       <div class="pill" id="streakPill">J0</div>
       <span class="logout" onclick="logout()">Déconnexion</span>
+      <span class="logout" onclick="deleteAccount()" style="color:var(--g4);margin-left:14px">Supprimer mon compte</span>
     </div>
   </header>
   <nav id="nav"></nav>
@@ -218,6 +230,22 @@ async function doAuth(signup){
   boot();
 }
 async function logout(){await sb.auth.signOut();location.reload()}
+
+/* ----- Suppression de compte -----
+   Exigée par Google Play dès qu'une app permet de créer un compte : il faut pouvoir
+   supprimer depuis l'app ET depuis une adresse web. La suppression passe par la fonction
+   `delete_own_account` (security definer) : la clé d'administration n'est jamais ici,
+   et la fonction ne peut effacer que le compte de l'appelant.
+   Double confirmation : c'est définitif, aucune sauvegarde n'est conservée. */
+async function deleteAccount(){
+  if(!confirm("Supprimer définitivement ton compte ?\n\nTes blocs, tes notes et tes pièces jointes seront effacés. C'est irréversible."))return;
+  if(prompt('Pour confirmer, écris SUPPRIMER en majuscules.')!=="SUPPRIMER")return;
+  const {error}=await sb.rpc("delete_own_account");
+  if(error){alert("La suppression a échoué : "+error.message);return}
+  await sb.auth.signOut();
+  alert("Ton compte et tes données ont été supprimés.");
+  location.reload();
+}
 
 /* ----- Récupération de mot de passe -----
    1. sendReset : envoie l'email avec un lien qui revient ici.
@@ -620,7 +648,7 @@ function renderStreak(){
     </div>
     <div class="rules" style="margin-top:20px">
       <b>JOUR COMPLET</b> = tous les blocs <b>NN</b> cochés.<br>
-      <b>JOUR RATÉ</b> = streak à zéro, +15 min de renfo le lendemain (max +45).<br>
+      <b>JOUR RATÉ</b> = streak à zéro.<br>
       Pas d'excuse. Pas de négociation.
     </div>`;
 }
