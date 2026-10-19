@@ -110,6 +110,7 @@
   <header>
     <div class="logo">LIFEOS</div>
     <div class="right">
+      <div class="pill" id="syncBadge" onclick="retrySync()" style="cursor:pointer" title="Statut de synchronisation">●&nbsp;SYNCHRONISÉ</div>
       <div class="pill" id="streakPill">J0</div>
       <span class="logout" onclick="logout()">Déconnexion</span>
       <span class="logout" onclick="deleteAccount()" style="color:var(--g4);margin-left:14px">Supprimer mon compte</span>
@@ -136,25 +137,132 @@ const sb = supabase.createClient(SUPA_URL, SUPA_ANON);
 let state = {};
 let user = null;
 let pushTimer = null;
+let pendingSync = false;
+let syncStatus = "synced";
+
+const LS_STATE_PREFIX = "lifeos_state_";
+const LS_USER_KEY = "lifeos_user";
+
+function saveLocal(){
+  if(user && user.id){
+    try { localStorage.setItem(LS_STATE_PREFIX + user.id, JSON.stringify(state)); } catch(e){}
+  }
+}
+function loadLocal(){
+  if(user && user.id){
+    try {
+      const s = localStorage.getItem(LS_STATE_PREFIX + user.id);
+      if(s) return JSON.parse(s);
+    } catch(e){}
+  }
+  return null;
+}
+
+function setSyncStatus(st){
+  syncStatus = st;
+  const el = document.getElementById("syncBadge");
+  if(!el) return;
+  if(st === "synced"){
+    el.innerHTML = "●&nbsp;SYNCHRONISÉ";
+    el.style.color = "var(--g5)";
+    el.style.borderColor = "var(--g3)";
+    el.title = "Toutes les modifications sont synchronisées avec le cloud.";
+  } else if(st === "syncing"){
+    el.innerHTML = "◌&nbsp;EN COURS…";
+    el.style.color = "var(--white)";
+    el.style.borderColor = "var(--white)";
+    el.title = "Synchronisation en cours…";
+  } else if(st === "offline"){
+    el.innerHTML = pendingSync ? "○&nbsp;EN ATTENTE" : "○&nbsp;HORS LIGNE";
+    el.style.color = "var(--g4)";
+    el.style.borderColor = "var(--g3)";
+    el.title = "Mode hors ligne. Modifications enregistrées localement.";
+  } else if(st === "error"){
+    el.innerHTML = "✕&nbsp;ERREUR SYNC";
+    el.style.color = "var(--g4)";
+    el.style.borderColor = "var(--g3)";
+    el.title = "Échec de synchronisation. Clique pour réessayer.";
+  }
+}
 
 const pad = x => String(x).padStart(2,"0");
 function dateKey(offset=0){const d=new Date();d.setDate(d.getDate()+offset);
   return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`}
 function dayKey(){return dateKey(0)}
 
+/* ----- Récurrence (alignée sur Schedule.kt d'Android) -----
+   - ri = répétition tous les N jours / semaines / mois (1 par défaut)
+   - rd = pour "weekly", les jours sélectionnés (indices lundi=0 séparés par des virgules)
+   - exd = liste des dates exclues (YYYY-MM-DD) */
+const FR_D_NAMES = ["L","M","M","J","V","S","D"];
+function mondayIndex(d) {
+  return (d.getDay() + 6) % 7;
+}
+function daysBetween(a, b) {
+  return Math.round((b.getTime() - a.getTime()) / 86400000);
+}
+function mondayOf(d) {
+  const m = new Date(d.getTime());
+  m.setDate(m.getDate() - mondayIndex(m));
+  m.setHours(0, 0, 0, 0);
+  return m;
+}
+
 function events(){try{return JSON.parse(state.events||"[]")}catch(e){return []}}
 function occursOn(e,k){
-  // occurrences exclues (édition/suppression « cet événement uniquement » sur le tel)
-  if((e.exd||[]).includes(k))return false;
-  if(e.d===k)return true;
+  if((e.exd||[]).includes(k)) return false;
+  if(e.d===k) return true;
   const r=e.rec||"none";
-  if(r==="none"||e.d>k)return false;
-  const a=new Date(e.d+"T00:00:00"),b=new Date(k+"T00:00:00");
-  if(r==="daily")return true;
-  if(r==="weekly")return a.getDay()===b.getDay();
-  if(r==="monthly")return a.getDate()===b.getDate();
+  if(r==="none"||e.d>k) return false;
+  try {
+    const a = new Date(e.d + "T00:00:00");
+    const b = new Date(k + "T00:00:00");
+    const every = Math.max(1, parseInt(e.ri, 10) || 1);
+    const picked = (e.rd !== undefined && e.rd !== null && String(e.rd).length > 0)
+      ? String(e.rd).split(",").map(Number).filter(x => !isNaN(x))
+      : [];
+
+    if(r === "daily"){
+      const diff = daysBetween(a, b);
+      return diff >= 0 && (diff % every === 0);
+    }
+    if(r === "weekly"){
+      const sameDay = (picked.length === 0)
+        ? (a.getDay() === b.getDay())
+        : picked.includes(mondayIndex(b));
+      const weekDiff = Math.floor(daysBetween(mondayOf(a), mondayOf(b)) / 7);
+      return sameDay && weekDiff >= 0 && (weekDiff % every === 0);
+    }
+    if(r === "monthly"){
+      const months = (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth());
+      return a.getDate() === b.getDate() && months >= 0 && (months % every === 0);
+    }
+  } catch(err) {
+    return false;
+  }
   return false;
 }
+function recLabel(e){
+  const r = e.rec || "none";
+  if(r === "none") return "";
+  const ri = Math.max(1, parseInt(e.ri, 10) || 1);
+  const picked = (e.rd !== undefined && e.rd !== null && String(e.rd).length > 0)
+    ? String(e.rd).split(",").map(Number).filter(x => !isNaN(x))
+    : [];
+  const daysStr = picked.length ? " (" + picked.sort((a,b)=>a-b).map(i => FR_D_NAMES[i]).join(", ") + ")" : "";
+
+  if(r === "daily"){
+    return ri > 1 ? ` ↻ TOUS LES ${ri} JOURS` : " ↻ JOUR";
+  }
+  if(r === "weekly"){
+    return ri > 1 ? ` ↻ TOUTES LES ${ri} SEM.${daysStr}` : ` ↻ SEM.${daysStr}`;
+  }
+  if(r === "monthly"){
+    return ri > 1 ? ` ↻ TOUS LES ${ri} MOIS` : " ↻ MOIS";
+  }
+  return "";
+}
+
 function startMin(t){if(!t)return 1e9;const m=t.match(/(\d+)h(\d*)/);
   return m?(+m[1])*60+(+(m[2]||0)):1e9}
 function todayBlocks(){
@@ -209,12 +317,66 @@ function mergeRemote(remote){
   return changed;
 }
 
-function schedulePush(){
+function schedulePush(delay=800){
+  saveLocal();
+  pendingSync = true;
+  if(!navigator.onLine){
+    setSyncStatus("offline");
+    return;
+  }
+  setSyncStatus("syncing");
   clearTimeout(pushTimer);
   pushTimer=setTimeout(async()=>{
-    await sb.from("user_state").upsert({user_id:user.id,data:state});
-  },800);
+    if(!user || !user.id) return;
+    try {
+      const {error} = await sb.from("user_state").upsert({user_id:user.id,data:state});
+      if(error){
+        console.warn("push error", error);
+        setSyncStatus(navigator.onLine ? "error" : "offline");
+      } else {
+        pendingSync = false;
+        setSyncStatus("synced");
+      }
+    } catch(e) {
+      console.warn("push exception", e);
+      setSyncStatus(navigator.onLine ? "error" : "offline");
+    }
+  }, delay);
 }
+
+async function retrySync(){
+  if(!user || !user.id) return;
+  setSyncStatus("syncing");
+  try {
+    const {error: upErr} = await sb.from("user_state").upsert({user_id:user.id,data:state});
+    if(upErr) throw upErr;
+    pendingSync = false;
+    const {data, error: selErr} = await sb.from("user_state").select("data").eq("user_id",user.id).maybeSingle();
+    if(selErr) throw selErr;
+    if(data && data.data){
+      if(mergeRemote(data.data)){
+        auditStreakWeb();
+        saveLocal();
+        renderAll();
+      }
+    }
+    setSyncStatus("synced");
+  } catch(e) {
+    console.warn("retrySync exception", e);
+    setSyncStatus(navigator.onLine ? "error" : "offline");
+  }
+}
+
+window.addEventListener("online", ()=>{
+  if(pendingSync){
+    schedulePush(100);
+  } else {
+    retrySync();
+  }
+});
+window.addEventListener("offline", ()=>{
+  setSyncStatus("offline");
+});
 
 /* ================= AUTH ================= */
 async function doAuth(signup){
@@ -227,9 +389,17 @@ async function doAuth(signup){
     : await sb.auth.signInWithPassword({email,password});
   if(error){err.textContent=error.message;return}
   if(signup && !data.session){err.textContent="Compte créé — confirme ton email puis connecte-toi.";return}
+  if(data && data.session && data.session.user){
+    user = data.session.user;
+    try { localStorage.setItem(LS_USER_KEY, JSON.stringify(user)); } catch(e){}
+  }
   boot();
 }
-async function logout(){await sb.auth.signOut();location.reload()}
+async function logout(){
+  try { localStorage.removeItem(LS_USER_KEY); } catch(e){}
+  await sb.auth.signOut();
+  location.reload();
+}
 
 /* ----- Suppression de compte -----
    Exigée par Google Play dès qu'une app permet de créer un compte : il faut pouvoir
@@ -242,6 +412,7 @@ async function deleteAccount(){
   if(prompt('Pour confirmer, écris SUPPRIMER en majuscules.')!=="SUPPRIMER")return;
   const {error}=await sb.rpc("delete_own_account");
   if(error){alert("La suppression a échoué : "+error.message);return}
+  try { localStorage.removeItem(LS_USER_KEY); } catch(e){}
   await sb.auth.signOut();
   alert("Ton compte et tes données ont été supprimés.");
   location.reload();
@@ -279,28 +450,119 @@ async function doReset(){
 }
 sb.auth.onAuthStateChange((event)=>{ if(event==="PASSWORD_RECOVERY") showReset(); });
 
+/* ----- Audit du streak (web) : remet à zéro si aucun NN ou si un NN n'a pas été coché ----- */
+function auditStreakWeb(){
+  const today = dayKey();
+  const last = state.streak_audit;
+  if(last === today) return false;
+  if(!last && (!state.streak || state.streak === 0)){
+    state.streak_audit = today;
+    return false;
+  }
+  let changed = false;
+  const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+  let cur = new Date();
+  if(last){
+    cur = new Date(last + "T00:00:00");
+  } else {
+    cur.setDate(cur.getDate() - 1);
+  }
+
+  const evs = events();
+  while(true){
+    const key = fmt(cur);
+    if(key >= today) break;
+    if((!last || key > last) && !state["valid-" + key]){
+      const dayEvs = evs.filter(e => occursOn(e, key));
+      const hasNn = dayEvs.some(e => e.nn);
+      if(!hasNn){
+        // Aucun bloc NN planifié ce jour-là : la streak retombe à 0
+        if(state.streak && state.streak > 0){
+          state.streak = 0;
+          changed = true;
+        }
+      } else {
+        const rawChecks = (state["checks-" + key] || []).map(Number);
+        const allNnDone = dayEvs.filter(e => e.nn).every(e => rawChecks.includes(e.id));
+        if(allNnDone){
+          state["valid-" + key] = true;
+          state.streak = (state.streak || 0) + 1;
+          changed = true;
+        } else {
+          if(state.streak && state.streak > 0){
+            state.streak = 0;
+            changed = true;
+          }
+        }
+      }
+    }
+    cur.setDate(cur.getDate() + 1);
+  }
+  state.streak_audit = today;
+  return changed;
+}
+
 async function boot(){
-  const {data:{session}}=await sb.auth.getSession();
-  if(!session){
+  let session = null;
+  try {
+    const res = await sb.auth.getSession();
+    session = res && res.data && res.data.session;
+  } catch(e){}
+
+  const cachedUserStr = localStorage.getItem(LS_USER_KEY);
+  const cachedUser = cachedUserStr ? JSON.parse(cachedUserStr) : null;
+  user = (session && session.user) || cachedUser;
+
+  if(!user){
     document.getElementById("login").style.display="block";
     document.getElementById("app").style.display="none";
     return;
   }
-  user=session.user;
+
+  try { localStorage.setItem(LS_USER_KEY, JSON.stringify(user)); } catch(e){}
   document.getElementById("login").style.display="none";
   document.getElementById("app").style.display="block";
-  const {data}=await sb.from("user_state").select("data").eq("user_id",user.id).maybeSingle();
-  state=(data&&data.data)||{};
-  renderAll();
-  sb.channel("state")
-    .on("postgres_changes",
-      {event:"*",schema:"public",table:"user_state",filter:`user_id=eq.${user.id}`},
-      payload=>{
-        // fusion, jamais remplacement : ce qu'on vient de saisir ici et que le
-        // téléphone n'a pas encore vu ne doit pas être effacé par son push
-        if(mergeRemote(payload.new&&payload.new.data))renderAll();
-      })
-    .subscribe();
+
+  // Affichage immédiat depuis le cache local (mode hors ligne)
+  const local = loadLocal();
+  if(local){
+    state = local;
+    auditStreakWeb();
+    renderAll();
+  }
+
+  setSyncStatus(!navigator.onLine ? "offline" : "syncing");
+
+  // Récupération distante
+  try {
+    const {data, error} = await sb.from("user_state").select("data").eq("user_id",user.id).maybeSingle();
+    if(!error && data && data.data){
+      const changed = mergeRemote(data.data);
+      auditStreakWeb();
+      saveLocal();
+      if(changed || !local) renderAll();
+      setSyncStatus("synced");
+      if(pendingSync) schedulePush(100);
+    } else if(error){
+      setSyncStatus(navigator.onLine ? "error" : "offline");
+    }
+  } catch(e){
+    setSyncStatus(navigator.onLine ? "error" : "offline");
+  }
+
+  try {
+    sb.channel("state")
+      .on("postgres_changes",
+        {event:"*",schema:"public",table:"user_state",filter:`user_id=eq.${user.id}`},
+        payload=>{
+          if(mergeRemote(payload.new && payload.new.data)){
+            auditStreakWeb();
+            saveLocal();
+            renderAll();
+          }
+        })
+      .subscribe();
+  } catch(e){}
 }
 
 /* ================= RENDER ================= */
@@ -376,8 +638,6 @@ function frDate(k){try{const d=new Date(k+"T00:00:00");
    la portée est demandée — cette occurrence (la série est trouée via `exd`) ou toute
    la série. `editing` = id en cours d'édition, `scopeAsk` = {id, action, date}. */
 let editing=null, scopeAsk=null;
-const REC_LABELS={none:"",daily:" ↻ JOUR",weekly:" ↻ SEM.",monthly:" ↻ MOIS"};
-
 function renderAgenda(){
   const evs=events().slice().sort((a,b)=>(a.d+a.t).localeCompare(b.d+b.t));
   const today=dayKey();
@@ -386,7 +646,7 @@ function renderAgenda(){
       onclick="startEdit(${e.id})">
       <div class="time" style="width:110px">${frDate(e.d)}</div>
       <div class="time" style="width:52px">${esc(e.t||"")}</div>
-      <div class="name">${esc(e.n)}${REC_LABELS[e.rec||"none"]||""}</div>
+      <div class="name">${esc(e.n)}${recLabel(e)}</div>
       ${(e.exd||[]).length?`<span class="hint">${e.exd.length} exception${e.exd.length>1?"s":""}</span>`:""}
       ${e.nn?'<span class="nn">NN</span>':''}
       <button class="stepper" style="width:32px;height:26px"
@@ -403,12 +663,23 @@ function renderAgenda(){
       <input type="date" id="evDate" value="${cur?cur.d:today}" style="width:160px">
       <input type="text" id="evTime" placeholder="14h00" value="${cur?esc(cur.t||""):""}" style="width:90px">
       <input type="text" id="evName" placeholder="Meeting…" value="${cur?esc(cur.n):""}" style="flex:1;min-width:160px">
-      <select id="evRec" style="background:var(--g1);border:1px solid var(--g3);color:var(--white);padding:12px">
+      <select id="evRec" onchange="updateRecurrenceOptions()" style="background:var(--g1);border:1px solid var(--g3);color:var(--white);padding:12px">
         ${[["none","UNIQUE"],["daily","CHAQUE JOUR"],["weekly","CHAQUE SEMAINE"],["monthly","CHAQUE MOIS"]]
           .map(([v,l])=>`<option value="${v}"${cur&&(cur.rec||"none")===v?" selected":""}>${l}</option>`).join("")}
       </select>
       <label style="display:flex;align-items:center;gap:6px;font-size:11px;letter-spacing:2px;color:var(--g5)">
         <input type="checkbox" id="evNn" style="width:auto"${cur&&cur.nn?" checked":""}>NN</label>
+    </div>
+    <div id="recOptions" style="padding:0 20px;display:${cur&&(cur.rec||"none")!=="none"?"block":"none"}">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:10px">
+        <span class="hint">RÉPÉTER TOUS LES</span>
+        <input id="evRi" type="number" min="1" step="1" value="${cur?Math.max(1,parseInt(cur.ri,10)||1):1}" style="width:66px;padding:9px">
+        <span class="hint" id="recUnit">${cur&&(cur.rec||"none")==="weekly"?"SEMAINES":cur&&(cur.rec||"none")==="monthly"?"MOIS":"JOURS"}</span>
+      </div>
+      <div id="weekdayOptions" style="display:${cur&&(cur.rec||"none")==="weekly"?"flex":"none"};gap:6px;align-items:center;flex-wrap:wrap;padding:12px 0 2px">
+        <span class="hint" style="margin-right:4px">LES JOURS</span>
+        ${FR_D_NAMES.map((label,i)=>`<label class="hint" style="border:1px solid var(--g3);padding:6px;cursor:pointer;color:var(--white)"><input class="evRd" type="checkbox" value="${i}" style="width:auto;margin-right:4px"${cur&&String(cur.rd||"").split(",").map(Number).includes(i)?" checked":""}>${label}</label>`).join("")}
+      </div>
     </div>
     <div style="padding:14px 20px 20px;display:flex;gap:8px">
       <button class="btn${cur?"":" ghost"}" onclick="${cur?"saveEdit()":"addEvent()"}">${
@@ -437,12 +708,25 @@ function scopeSheet(){
   </div>`;
 }
 
+function updateRecurrenceOptions(){
+  const rec=document.getElementById("evRec").value;
+  const options=document.getElementById("recOptions");
+  const weekdays=document.getElementById("weekdayOptions");
+  const unit=document.getElementById("recUnit");
+  options.style.display=rec==="none"?"none":"block";
+  weekdays.style.display=rec==="weekly"?"flex":"none";
+  unit.textContent=rec==="weekly"?"SEMAINES":rec==="monthly"?"MOIS":"JOURS";
+}
 function readForm(){
+  const rec=document.getElementById("evRec").value;
+  const ri=Math.max(1,parseInt(document.getElementById("evRi").value,10)||1);
+  const rd=[...document.querySelectorAll(".evRd:checked")].map(el=>el.value).join(",");
   return {
     d:document.getElementById("evDate").value,
     t:document.getElementById("evTime").value.trim(),
     n:document.getElementById("evName").value.trim(),
-    rec:document.getElementById("evRec").value,
+    rec, ri,
+    ...(rec==="weekly"&&rd?{rd}:{}),
     nn:document.getElementById("evNn").checked
   };
 }
@@ -460,7 +744,7 @@ function saveEdit(){
   const f=readForm(); if(!f.d||!f.n)return;
   const e=events().find(x=>x.id===editing); if(!e)return;
   // série récurrente → demander la portée (le formulaire garde ce qui est saisi)
-  if((e.rec||"none")!=="none"){scopeAsk={id:editing,action:"edit",date:f.d};renderAll();return}
+  if((e.rec||"none")!=="none"){scopeAsk={id:editing,action:"edit",date:f.d,form:f};renderAll();return}
   mutate(()=>{
     state.events=JSON.stringify(events().map(x=>x.id===editing?{...x,...f}:x));
   });
@@ -474,7 +758,7 @@ function askDelete(id){
 /* `one` = l'occurrence est retirée de la série (exd) ; pour une modification, un
    événement unique modifié prend sa place ce jour-là. `all` = la série entière. */
 function applyScope(scope){
-  const {id,action,date}=scopeAsk, f=action==="edit"?readForm():null;
+  const {id,action,date,form}=scopeAsk, f=action==="edit"?form:null;
   mutate(()=>{
     let evs=events();
     if(scope==="one"){
@@ -484,7 +768,7 @@ function applyScope(scope){
       if(state[k])state[k]=state[k].filter(v=>String(v)!==String(id));
     }else if(action==="edit"){
       // la série garde sa date d'origine : les occurrences passées ne disparaissent pas
-      evs=evs.map(x=>x.id!==id?x:{...x,t:f.t,n:f.n,nn:f.nn,rec:f.rec});
+      evs=evs.map(x=>x.id!==id?x:{...x,d:f.d,t:f.t,n:f.n,nn:f.nn,rec:f.rec,ri:f.ri,rd:f.rd||""});
     }else{
       evs=evs.filter(x=>x.id!==id);
     }
@@ -636,7 +920,8 @@ function delWhy(i){
 function renderStreak(){
   const streak=state.streak||0;
   const blocks=todayBlocks(),ck=checks();
-  const nnOk=blocks.length>0&&blocks.every(b=>!b.nn||ck.includes(b.id));
+  const hasNn=blocks.some(b=>b.nn);
+  const nnOk=hasNn&&blocks.filter(b=>b.nn).every(b=>ck.includes(b.id));
   const validated=!!state["valid-"+dayKey()];
   document.getElementById("streakPill").textContent="J"+streak;
   document.getElementById("v-streak").innerHTML=`
@@ -644,19 +929,26 @@ function renderStreak(){
       <span class="label">jours complets consécutifs</span></div>
     <div style="padding:0 20px">
       <button class="btn" ${(!nnOk||validated)?"disabled":""} onclick="validateDay()">
-        ${validated?"JOURNÉE VALIDÉE":nnOk?"VALIDER LA JOURNÉE":"BLOCS NN INCOMPLETS"}</button>
+        ${validated?"JOURNÉE VALIDÉE":!hasNn?"AUCUN NN PLANIFIÉ":nnOk?"VALIDER LA JOURNÉE":"BLOCS NN INCOMPLETS"}</button>
     </div>
     <div class="rules" style="margin-top:20px">
-      <b>JOUR COMPLET</b> = tous les blocs <b>NN</b> cochés.<br>
+      <b>JOUR COMPLET</b> = au moins un bloc <b>NN</b> planifié et tous les NN cochés.<br>
+      <b>AUCUN NN PLANIFIÉ</b> = streak remise à zéro à minuit.<br>
       <b>JOUR RATÉ</b> = streak à zéro.<br>
       Pas d'excuse. Pas de négociation.
     </div>`;
 }
 function validateDay(){
+  const blocks=todayBlocks(),ck=checks();
+  if(!blocks.some(b=>b.nn)||!blocks.filter(b=>b.nn).every(b=>ck.includes(b.id)))return;
   mutate(()=>{
     state["valid-"+dayKey()]=true;
     state.streak=(state.streak||0)+1;
   });
+}
+
+if("serviceWorker" in navigator){
+  window.addEventListener("load",()=>navigator.serviceWorker.register("./sw.js").catch(()=>{}));
 }
 
 function renderAll(){

@@ -68,20 +68,101 @@ object Store {
     fun rawString(key: String): String? = sp.getString(key, null)
     fun putRaw(key: String, value: String) = sp.edit().putString(key, value).apply()
 
-    // ----- Launcher (local à l'appareil) -----
-    fun launcherLayout(): String = sp.getString("wl_launcher", "[]")!!
-    fun saveLauncherLayout(json: String) = sp.edit().putString("wl_launcher", json).apply()
+    // ----- Grille unifiée de l'accueil (local à l'appareil) -----
+    // Blocs : [{"type":"app","pkg":"...","c":0,"r":0,"w":2,"h":1},
+    //          {"type":"folder","name":"...","apps":["..."],"c":2,"r":0,"w":2,"h":1},
+    //          {"type":"widget","id":123,"c":0,"r":1,"w":4,"h":2}]
+    fun grid(): List<JSONObject> {
+        val raw = sp.getString("wl_grid", null)
+        if (raw != null) {
+            return try {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).map { arr.getJSONObject(it) }
+            } catch (e: Exception) { emptyList() }
+        }
+        // Migration automatique depuis widgets_grid et wl_launcher
+        val list = mutableListOf<JSONObject>()
+        val oldWidgets = try {
+            val arr = JSONArray(sp.getString("widgets_grid", "[]"))
+            (0 until arr.length()).map { arr.getJSONObject(it) }
+        } catch (e: Exception) { emptyList() }
 
-    // ----- Widgets (local) : [{id, c, r, w, h}] sur une grille 4×3 -----
-    fun widgets(): List<JSONObject> = try {
-        val arr = JSONArray(sp.getString("widgets_grid", "[]"))
-        (0 until arr.length()).map { arr.getJSONObject(it) }
-    } catch (e: Exception) { emptyList() }
+        oldWidgets.forEach { w ->
+            list.add(
+                JSONObject()
+                    .put("type", "widget")
+                    .put("id", w.optInt("id"))
+                    .put("c", w.optInt("c", 0))
+                    .put("r", w.optInt("r", 0))
+                    .put("w", w.optInt("w", 4))
+                    .put("h", w.optInt("h", 2))
+            )
+        }
+        var nextR = (list.maxOfOrNull { it.optInt("r") + it.optInt("h", 1) } ?: 0)
+        var nextC = 0
+        val oldLayout = try {
+            val arr = JSONArray(sp.getString("wl_launcher", "[]"))
+            (0 until arr.length()).map { arr.getJSONObject(it) }
+        } catch (e: Exception) { emptyList() }
 
-    fun saveWidgets(list: List<JSONObject>) {
+        oldLayout.forEach { item ->
+            val type = item.optString("type")
+            if (type == "app") {
+                list.add(
+                    JSONObject()
+                        .put("type", "app")
+                        .put("pkg", item.optString("pkg"))
+                        .put("c", nextC)
+                        .put("r", nextR)
+                        .put("w", 2)
+                        .put("h", 1)
+                )
+                nextC += 2
+                if (nextC >= 4) { nextC = 0; nextR++ }
+            } else if (type == "folder") {
+                if (nextC != 0) { nextC = 0; nextR++ }
+                list.add(
+                    JSONObject()
+                        .put("type", "folder")
+                        .put("name", item.optString("name"))
+                        .put("apps", item.optJSONArray("apps") ?: JSONArray())
+                        .put("c", 0)
+                        .put("r", nextR)
+                        .put("w", 2)
+                        .put("h", 1)
+                )
+                nextC = 2
+            }
+        }
+        saveGrid(list)
+        return list
+    }
+
+    fun saveGrid(list: List<JSONObject>) {
         val arr = JSONArray()
         list.forEach { arr.put(it) }
-        sp.edit().putString("widgets_grid", arr.toString()).apply()
+        sp.edit().putString("wl_grid", arr.toString()).apply()
+    }
+
+    fun widgets(): List<JSONObject> =
+        grid().filter { it.optString("type") == "widget" }
+
+    fun saveWidgets(list: List<JSONObject>) {
+        val nonWidgets = grid().filter { it.optString("type") != "widget" }
+        saveGrid(nonWidgets + list)
+    }
+
+    fun launcherLayout(): String {
+        val arr = JSONArray()
+        grid().filter { it.optString("type") != "widget" }.forEach { arr.put(it) }
+        return arr.toString()
+    }
+
+    fun saveLauncherLayout(json: String) {
+        val arr = try { JSONArray(json) } catch (e: Exception) { JSONArray() }
+        val widgets = grid().filter { it.optString("type") == "widget" }
+        val newItems = (0 until arr.length()).map { arr.getJSONObject(it) }
+        saveGrid(widgets + newItems)
     }
 
     // ----- Calendrier (synchronisé) : [{id, d:"YYYY-MM-DD", t:"14h00", n:"Meeting"}] -----
@@ -106,19 +187,19 @@ object Store {
 
     /** Retire une app épinglée de l'accueil (les dossiers sont nettoyés aussi). */
     fun removePinnedApp(pkg: String) {
-        val arr = try { JSONArray(launcherLayout()) } catch (e: Exception) { JSONArray() }
-        val out = JSONArray()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            if (o.optString("type") == "app" && o.optString("pkg") == pkg) continue
+        val list = grid().toMutableList()
+        val filtered = list.filterNot { it.optString("type") == "app" && it.optString("pkg") == pkg }
+        filtered.forEach { o ->
             if (o.optString("type") == "folder") {
-                val apps = o.getJSONArray("apps"); val kept = JSONArray()
-                for (j in 0 until apps.length()) if (apps.getString(j) != pkg) kept.put(apps.getString(j))
+                val apps = o.optJSONArray("apps") ?: JSONArray()
+                val kept = JSONArray()
+                for (j in 0 until apps.length()) {
+                    if (apps.getString(j) != pkg) kept.put(apps.getString(j))
+                }
                 o.put("apps", kept)
             }
-            out.put(o)
         }
-        saveLauncherLayout(out.toString())
+        saveGrid(filtered)
     }
 
     fun updateEvent(
@@ -203,6 +284,10 @@ object Store {
 
     fun isValidated(): Boolean = sp.getBoolean("valid-${dayKey()}", false)
     fun validateDay() {
+        val blocks = Schedule.today()
+        val hasNn = blocks.any { it.nn }
+        val done = checks()
+        if (!hasNn || blocks.filter { it.nn }.any { it.id !in done }) return
         sp.edit().putBoolean("valid-${dayKey()}", true).apply()
         streak = streak + 1
     }
@@ -214,7 +299,7 @@ object Store {
     /**
      * Audit du streak : chaque jour écoulé depuis le dernier audit est jugé.
      * - jour validé → rien (le +1 a été fait à la validation)
-     * - jour sans aucun bloc planifié → neutre
+     * - jour sans aucun NN planifié → streak remis à zéro
      * - tous les NN cochés mais journée non validée (oubli du bouton) → +1, rattrapé
      * - sinon → jour raté, streak remis à zéro
      * Appelé au démarrage et au changement de jour. Renvoie true si le streak a bougé.
@@ -232,31 +317,38 @@ object Store {
         } catch (e: Exception) {
             cal.add(Calendar.DAY_OF_YEAR, -1)
         }
+        if (last == null && streak == 0) {
+            putRaw("streak_audit", today)
+            return false
+        }
         while (true) {
             val key = fmt.format(cal.time)
             if (key >= today) break
             if ((last == null || key > last) && !sp.getBoolean("valid-$key", false)) {
                 val blocks = Schedule.blocksOn(key)
-                if (blocks.isNotEmpty()) {
+                val hasNn = blocks.any { it.nn }
+                if (!hasNn) {
+                    // Aucun bloc NN planifié dans la journée : streak remis à 0
+                    if (streak > 0) {
+                        streak = 0
+                        changed = true
+                    }
+                } else {
                     // un jour passé peut contenir des ids ou d'anciens index : on accepte les deux
                     val done = sp.getStringSet("checks-$key", emptySet())!!
                         .mapNotNull { it.toLongOrNull() }.toSet()
                     fun checked(i: Int, b: Block) = b.id in done || i.toLong() in done
-                    // Une journée SANS aucun bloc non négociable passait toute seule :
-                    // `all { !b.nn || … }` est vrai par défaut quand aucun bloc n'est NN.
-                    // Résultat, une journée où rien n'était coché faisait quand même +1 et
-                    // le streak ne retombait jamais. Faute de NN, on exige la journée entière.
-                    val hasNn = blocks.any { it.nn }
-                    val ok = blocks.withIndex().all { (i, b) ->
-                        if (hasNn) !b.nn || checked(i, b) else checked(i, b)
-                    }
-                    if (ok) {
+                    val allNnDone = blocks.withIndex().filter { it.value.nn }.all { (i, b) -> checked(i, b) }
+                    if (allNnDone) {
                         sp.edit().putBoolean("valid-$key", true).apply()
                         streak = streak + 1
+                        changed = true
                     } else {
-                        streak = 0
+                        if (streak > 0) {
+                            streak = 0
+                            changed = true
+                        }
                     }
-                    changed = true
                 }
             }
             cal.add(Calendar.DAY_OF_YEAR, 1)

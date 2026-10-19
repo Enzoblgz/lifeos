@@ -1,6 +1,6 @@
 ---
 created: "?"
-updated: 2026-07-20
+updated: 2026-08-15
 ---
 
 # LifeOS — App Android native

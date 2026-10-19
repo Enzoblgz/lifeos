@@ -620,7 +620,8 @@ private fun SmallGhost(text: String, modifier: Modifier = Modifier, onClick: () 
 fun StreakScreen(refresh: Int, onChange: () -> Unit) {
     val checks = remember(refresh) { Store.checks() }
     val blocks = Schedule.today()
-    val nnOk = blocks.isNotEmpty() && blocks.all { !it.nn || it.id in checks }
+    val hasNn = blocks.any { it.nn }
+    val nnOk = hasNn && blocks.filter { it.nn }.all { it.id in checks }
     val validated = remember(refresh) { Store.isValidated() }
 
     Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -634,6 +635,7 @@ fun StreakScreen(refresh: Int, onChange: () -> Unit) {
         BwButton(
             when {
                 validated -> "Journée validée"
+                !hasNn -> "Aucun NN planifié"
                 nnOk -> "Valider la journée"
                 else -> "Blocs NN incomplets"
             },
@@ -645,9 +647,10 @@ fun StreakScreen(refresh: Int, onChange: () -> Unit) {
         Spacer(Modifier.height(24.dp))
         Column(Modifier.fillMaxWidth().border(1.dp, Bw.G2).padding(18.dp)) {
             Text(
-                "JOUR COMPLET = tous les blocs NN cochés.\n" +
+                "JOUR COMPLET = au moins 1 bloc NN planifié et tous les NN cochés.\n" +
+                    "AUCUN NN PLANIFIÉ = streak remis à zéro à minuit.\n" +
                     "JOUR RATÉ = streak à zéro.\n" +
-                    "Vérification automatique chaque matin : NN d'hier non cochés = streak à 0.\n" +
+                    "Vérification automatique chaque matin : aucun NN planifié ou NN non cochés = streak à 0.\n" +
                     "Reporter un bloc NN à demain = streak à 0 aussi.\n" +
                     "Pas d'excuse. Pas de négociation.",
                 color = Bw.G5, fontSize = 13.sp, lineHeight = 23.sp

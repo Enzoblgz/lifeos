@@ -145,8 +145,9 @@ private val steps = listOf(
         body = "NN = NON NÉGOCIABLE. C'est le cœur de LifeOS.\n\n" +
             "Un bloc normal, tu le fais si tu peux. Un bloc NN, tu le fais, point. C'est " +
             "l'engagement que tu prends avec toi-même.\n\n" +
-            "Ta journée compte comme complète quand tous tes NN sont cochés. Il en reste un " +
-            "seul non coché à minuit ? Ta streak retombe à zéro.\n\n" +
+            "Ta journée compte comme complète quand tous tes NN sont cochés. Attention : " +
+            "au moins un bloc NN doit être planifié chaque jour. Si aucun NN n'est planifié " +
+            "dans la journée ou s'il en reste un non coché à minuit, ta streak retombe à zéro.\n\n" +
             "Il est conseillé d'en mettre peu, par exemple deux ou trois par jour, sinon ça " +
             "ne veut plus rien dire."),
 
@@ -219,8 +220,9 @@ private val steps = listOf(
             "navigateur, avec leurs photos."),
 
     Step(Kind.SPOT, anchor = "streak", title = "TA STREAK",
-        body = "Le nombre de jours d'affilée où tu as tenu tous tes NN. Un seul jour raté et " +
-            "elle retombe à zéro. Pas d'excuse, pas de négociation."),
+        body = "Le nombre de jours d'affilée où tu as tenu tous tes NN. Il faut au moins un NN " +
+            "planifié et coché chaque jour : si aucun NN n'est planifié dans la journée ou si " +
+            "un jour est raté, elle retombe à zéro. Pas d'excuse, pas de négociation."),
 
     Step(Kind.PERMS, title = "LE VERROU A\nBESOIN DE TOI.",
         body = "Android protège ces trois réglages : sans eux, LifeOS ne peut pas fermer les " +
@@ -233,7 +235,7 @@ private val steps = listOf(
 
     Step(Kind.FINAL, title = "À TOI.",
         body = "Ta journée est planifiée, le verrou est prêt.\n\n" +
-            "Une seule règle à retenir : coche tes NN, tous les jours.")
+            "Une seule règle à retenir : planifie et coche au moins un NN, tous les jours.")
 )
 
 @Composable

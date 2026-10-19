@@ -16,7 +16,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.geometry.Offset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -241,49 +244,98 @@ class LauncherActivity : ComponentActivity() {
     }
 
     private fun overlaps(a: JSONObject, c: Int, r: Int, w: Int, h: Int): Boolean {
-        val ac = a.optInt("c"); val ar = a.optInt("r")
+        val ac = a.optInt("c", 0); val ar = a.optInt("r", 0)
         val aw = a.optInt("w", 1); val ah = a.optInt("h", 1)
         return ac < c + w && c < ac + aw && ar < r + h && r < ar + ah
+    }
+
+    fun findFreeSlot(list: List<JSONObject>, w: Int, h: Int): Pair<Int, Int> {
+        val maxR = (list.maxOfOrNull { it.optInt("r", 0) + it.optInt("h", 1) } ?: 0)
+        for (r in 0..(maxR + 2)) {
+            for (c in 0..(4 - w)) {
+                if (list.none { overlaps(it, c, r, w, h) }) return c to r
+            }
+        }
+        return 0 to maxR
     }
 
     private fun commitWidget(id: Int) {
         val info = awm.getAppWidgetInfo(id)
         val d = resources.displayMetrics.density
         val wCells = ((((info?.minWidth ?: 0) / d) / 90f) + 0.999f).toInt().coerceIn(1, 4)
-        val hCells = ((((info?.minHeight ?: 0) / d) / 92f) + 0.999f).toInt().coerceIn(1, 3)
-        val list = Store.widgets().toMutableList()
-        var place: Pair<Int, Int>? = null
-        outer@ for (r in 0..(3 - hCells)) {
-            for (c in 0..(4 - wCells)) {
-                if (list.none { overlaps(it, c, r, wCells, hCells) }) { place = c to r; break@outer }
-            }
-        }
-        val (c, r) = place ?: (0 to 0)
-        list.add(JSONObject().put("id", id).put("c", c).put("r", r).put("w", wCells).put("h", hCells))
-        Store.saveWidgets(list)
+        val hCells = ((((info?.minHeight ?: 0) / d) / 92f) + 0.999f).toInt().coerceIn(1, 4)
+        val list = Store.grid().toMutableList()
+        val (c, r) = findFreeSlot(list, wCells, hCells)
+        list.add(
+            JSONObject()
+                .put("type", "widget")
+                .put("id", id)
+                .put("c", c)
+                .put("r", r)
+                .put("w", wCells)
+                .put("h", hCells)
+        )
+        Store.saveGrid(list)
         widgetsVersion.intValue++
         pendingWidgetId = -1
         Flash.show("Widget ajouté")
     }
 
-    fun removeWidget(id: Int) {
-        try { widgetHost.deleteAppWidgetId(id) } catch (_: Exception) {}
-        Store.saveWidgets(Store.widgets().filter { it.optInt("id") != id })
+    fun removeGridItem(key: String) {
+        val list = Store.grid().toMutableList()
+        val item = list.find { blockKey(it) == key } ?: return
+        if (item.optString("type") == "widget") {
+            try { widgetHost.deleteAppWidgetId(item.optInt("id")) } catch (_: Exception) {}
+        }
+        list.remove(item)
+        Store.saveGrid(list)
         widgetsVersion.intValue++
-        Flash.show("Widget retiré")
+        Flash.show("Élément retiré")
     }
 
-    /** Déplace/redimensionne sur la grille, borné 4×3 (chevauchement autorisé : liberté totale). */
-    fun adjustWidget(id: Int, dc: Int, dr: Int, dw: Int, dh: Int) {
-        val list = Store.widgets().toMutableList()
-        val o = list.find { it.optInt("id") == id } ?: return
-        val w = (o.optInt("w", 1) + dw).coerceIn(1, 4)
-        val h = (o.optInt("h", 1) + dh).coerceIn(1, 3)
-        val c = (o.optInt("c") + dc).coerceIn(0, 4 - w)
-        val r = (o.optInt("r") + dr).coerceIn(0, 3 - h)
-        o.put("c", c).put("r", r).put("w", w).put("h", h)
-        Store.saveWidgets(list)
+    fun removeWidget(id: Int) {
+        removeGridItem("widget_$id")
+    }
+
+    fun adjustGridItemPosition(key: String, newC: Int, newR: Int) {
+        val list = Store.grid().toMutableList()
+        val item = list.find { blockKey(it) == key } ?: return
+        val w = item.optInt("w", 1)
+        val c = newC.coerceIn(0, 4 - w)
+        val r = newR.coerceAtLeast(0)
+        item.put("c", c).put("r", r)
+        Store.saveGrid(list)
         widgetsVersion.intValue++
+    }
+
+    fun adjustGridItemSize(key: String, newW: Int, newH: Int) {
+        val list = Store.grid().toMutableList()
+        val item = list.find { blockKey(it) == key } ?: return
+        val c = item.optInt("c", 0)
+        val w = newW.coerceIn(1, 4 - c)
+        val h = newH.coerceIn(1, 8)
+        item.put("w", w).put("h", h)
+        Store.saveGrid(list)
+        widgetsVersion.intValue++
+    }
+
+    /** Déplace/redimensionne sur la grille, libre. */
+    fun adjustGridItem(key: String, dc: Int, dr: Int, dw: Int, dh: Int) {
+        val list = Store.grid().toMutableList()
+        val item = list.find { blockKey(it) == key } ?: return
+        val oldW = item.optInt("w", 1)
+        val oldH = item.optInt("h", 1)
+        val w = (oldW + dw).coerceIn(1, 4)
+        val h = (oldH + dh).coerceIn(1, 8)
+        val c = (item.optInt("c", 0) + dc).coerceIn(0, 4 - w)
+        val r = (item.optInt("r", 0) + dr).coerceAtLeast(0)
+        item.put("c", c).put("r", r).put("w", w).put("h", h)
+        Store.saveGrid(list)
+        widgetsVersion.intValue++
+    }
+
+    fun adjustWidget(id: Int, dc: Int, dr: Int, dw: Int, dh: Int) {
+        adjustGridItem("widget_$id", dc, dr, dw, dh)
     }
 
     @Deprecated("Deprecated in Java")
@@ -303,7 +355,6 @@ class LauncherActivity : ComponentActivity() {
         }
     }
 }
-
 /* ----- Notifications : ouverture du volet + sourdine ----- */
 
 @SuppressLint("WrongConstant", "PrivateApi")
@@ -407,6 +458,13 @@ private fun startShortcut(ctx: Context, s: android.content.pm.ShortcutInfo) {
 private fun shortcutLabel(s: android.content.pm.ShortcutInfo): String =
     (s.longLabel ?: s.shortLabel ?: s.id).toString()
 
+fun blockKey(item: JSONObject): String = when (item.optString("type")) {
+    "widget" -> "widget_${item.optInt("id")}"
+    "app" -> "app_${item.optString("pkg")}"
+    "folder" -> "folder_${item.optString("name")}"
+    else -> "block_${item.hashCode()}"
+}
+
 /* Layout épinglé : [{"type":"app","pkg":"..."} | {"type":"folder","name":"...","apps":["pkg",...]}] */
 private fun layout(): JSONArray = try { JSONArray(Store.launcherLayout()) } catch (e: Exception) { JSONArray() }
 private fun saveLayout(arr: JSONArray) = Store.saveLauncherLayout(arr.toString())
@@ -481,6 +539,19 @@ private fun LauncherScreen() {
     var showClockPicker by remember { mutableStateOf(false) }
     var blockMenu by remember { mutableStateOf<Int?>(null) } // appui long sur un bloc du jour
     var editWidget by remember { mutableStateOf<Int?>(null) } // ✎ sur un widget
+    var isEditMode by remember { mutableStateOf(false) }     // mode organisation de la grille
+    var selectedKey by remember { mutableStateOf<String?>(null) } // bloc sélectionné
+    var isInteracting by remember { mutableStateOf(false) }   // glisser ou redimensionner en cours
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var dragStartC by remember { mutableIntStateOf(0) }
+    var dragStartR by remember { mutableIntStateOf(0) }
+    var resizingKey by remember { mutableStateOf<String?>(null) }
+    var resizeOffset by remember { mutableStateOf(Offset.Zero) }
+    var resizeStartW by remember { mutableIntStateOf(1) }
+    var resizeStartH by remember { mutableIntStateOf(1) }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var newFolderNameInput by remember { mutableStateOf("") }
     var showPerms by remember { mutableStateOf(false) }
     // saveable : la section (notes en tête) doit survivre si Android tue le launcher
     // pendant qu'une autre app (caméra…) est au premier plan
@@ -514,6 +585,8 @@ private fun LauncherScreen() {
         section = null; showAll = false; showAnkiPicker = false; showClockPicker = false
         menuFor = null; pickFolderFor = null; showPerms = false; blockMenu = null; editWidget = null
         shortcutsFor = null; widgetPkg = null; widgetAppPick = null; widgetSearch = ""
+        isEditMode = false; selectedKey = null; openFolder = null; showNewFolderDialog = false
+        isInteracting = false; draggingKey = null; resizingKey = null
     }
 
     // le launcher tourne sans fin : le passage à minuit doit déclencher l'audit du streak
@@ -539,74 +612,76 @@ private fun LauncherScreen() {
         pm.getLaunchIntentForPackage(pkg)?.let { ctx.startActivity(it) }
     }
 
+    val act = ctx as LauncherActivity
+
     fun pinApp(pkg: String) {
-        val arr = layout()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            if (o.optString("type") == "app" && o.optString("pkg") == pkg) {
-                Flash.show("Déjà à l'accueil")
-                return
-            }
+        val list = Store.grid().toMutableList()
+        if (list.any { it.optString("type") == "app" && it.optString("pkg") == pkg }) {
+            Flash.show("Déjà à l'accueil")
+            return
         }
-        arr.put(JSONObject().put("type", "app").put("pkg", pkg))
-        saveLayout(arr); layoutVersion++
+        val defaultW = 2
+        val defaultH = 1
+        val (c, r) = act.findFreeSlot(list, defaultW, defaultH)
+        list.add(
+            JSONObject()
+                .put("type", "app")
+                .put("pkg", pkg)
+                .put("c", c)
+                .put("r", r)
+                .put("w", defaultW)
+                .put("h", defaultH)
+        )
+        Store.saveGrid(list)
+        layoutVersion++
         Flash.show("Épinglé à l'accueil")
     }
 
     fun unpin(pkg: String) {
-        val arr = layout(); val out = JSONArray()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            if (o.optString("type") == "app" && o.optString("pkg") == pkg) continue
-            if (o.optString("type") == "folder") {
-                val apps = o.getJSONArray("apps"); val kept = JSONArray()
-                for (j in 0 until apps.length()) if (apps.getString(j) != pkg) kept.put(apps.getString(j))
-                o.put("apps", kept)
-            }
-            out.put(o)
-        }
-        saveLayout(out); layoutVersion++
+        Store.removePinnedApp(pkg)
+        layoutVersion++
         Flash.show("Retiré de l'accueil")
     }
 
     fun addToFolder(pkg: String, folderName: String) {
-        val arr = layout()
-        var folder: JSONObject? = null
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            if (o.optString("type") == "folder" && o.optString("name") == folderName) folder = o
-        }
+        val list = Store.grid().toMutableList()
+        var folder = list.find { it.optString("type") == "folder" && it.optString("name") == folderName }
         if (folder == null) {
-            folder = JSONObject().put("type", "folder").put("name", folderName).put("apps", JSONArray())
-            arr.put(folder)
+            val (c, r) = act.findFreeSlot(list, 2, 1)
+            folder = JSONObject()
+                .put("type", "folder")
+                .put("name", folderName)
+                .put("apps", JSONArray())
+                .put("c", c)
+                .put("r", r)
+                .put("w", 2)
+                .put("h", 1)
+            list.add(folder)
         }
         val apps = folder!!.getJSONArray("apps")
-        for (j in 0 until apps.length()) if (apps.getString(j) == pkg) {
-            Flash.show("Déjà dans $folderName")
-            return
+        for (j in 0 until apps.length()) {
+            if (apps.getString(j) == pkg) {
+                Flash.show("Déjà dans $folderName")
+                return
+            }
         }
         apps.put(pkg)
-        saveLayout(arr); layoutVersion++
+        Store.saveGrid(list)
+        layoutVersion++
         Flash.show("Ajouté à $folderName")
     }
 
     fun removeFolder(name: String) {
-        val arr = layout(); val out = JSONArray()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            if (o.optString("type") == "folder" && o.optString("name") == name) continue
-            out.put(o)
-        }
-        saveLayout(out); layoutVersion++
+        val list = Store.grid().toMutableList()
+        list.removeAll { it.optString("type") == "folder" && it.optString("name") == name }
+        Store.saveGrid(list)
+        layoutVersion++
         Flash.show("Dossier supprimé")
         if (openFolder == name) openFolder = null
     }
 
-    // pkgVersion : une app désinstallée disparaît aussi des épingles et des dossiers
-    val pinned = remember(layoutVersion, pkgVersion) { layout() }
-    val folderNames = remember(layoutVersion, pkgVersion) {
-        (0 until pinned.length())
-            .map { pinned.getJSONObject(it) }
+    val folderNames = remember(layoutVersion, pkgVersion, act.widgetsVersion.intValue) {
+        Store.grid()
             .filter { it.optString("type") == "folder" }
             .map { it.optString("name") }
     }
@@ -716,7 +791,7 @@ private fun LauncherScreen() {
         }
 
         /* ----- Blocs du jour + agenda + apps ----- */
-        LazyColumn(Modifier.weight(1f)) {
+        LazyColumn(Modifier.weight(1f), userScrollEnabled = !isInteracting) {
             if (blocks.isNotEmpty()) {
                 item {
                     Row(
@@ -827,107 +902,334 @@ private fun LauncherScreen() {
                 item { Spacer(Modifier.height(18.dp)) }
             }
 
-            /* ----- Widgets : grille libre 4×3, n'importe quelle app ----- */
+            /* ----- Accueil : grille unifiée modulaire (apps, dossiers, widgets) ----- */
             item {
-                val act = ctx as LauncherActivity
-                val wVersion = act.widgetsVersion.intValue
-                val widgets = remember(wVersion) { Store.widgets() }
+                val gridVer = layoutVersion + act.widgetsVersion.intValue
+                val liveItems = remember(gridVer, pkgVersion) {
+                    Store.grid().filter { item ->
+                        when (item.optString("type")) {
+                            "widget" -> act.awm.getAppWidgetInfo(item.optInt("id")) != null
+                            else -> true
+                        }
+                    }
+                }
+
                 Row(
-                    Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Label("Widgets")
+                    Label(if (isEditMode) "Accueil — Édition" else "Accueil")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (!isEditMode) {
+                            Text(
+                                "✎ ORGANISER",
+                                color = Bw.White, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp,
+                                modifier = Modifier
+                                    .border(1.dp, Bw.G4)
+                                    .clickable { isEditMode = true }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        } else {
+                            Text(
+                                "+ APP",
+                                color = Bw.White, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+                                modifier = Modifier
+                                    .border(1.dp, Bw.G3)
+                                    .clickable { showAll = true; search = "" }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
+                            Text(
+                                "+ WIDGET",
+                                color = Bw.White, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+                                modifier = Modifier
+                                    .border(1.dp, Bw.G3)
+                                    .clickable { showAnkiPicker = true }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
+                            Text(
+                                "+ DOSSIER",
+                                color = Bw.White, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+                                modifier = Modifier
+                                    .border(1.dp, Bw.G3)
+                                    .clickable { showNewFolderDialog = true }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
+                            Text(
+                                "OK",
+                                color = Bw.Black, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp,
+                                modifier = Modifier
+                                    .background(Bw.White)
+                                    .clickable { isEditMode = false; selectedKey = null }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (liveItems.isEmpty()) {
                     Text(
-                        "+ AJOUTER",
-                        color = Bw.G4, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp,
-                        modifier = Modifier
-                            .border(1.dp, Bw.G3)
-                            .clickable { showAnkiPicker = true }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                        "Aucun élément à l'accueil. Touche ✎ ORGANISER ou appuie longuement sur une app dans APPS pour l'épingler.",
+                        color = Bw.G4, fontSize = 12.sp, lineHeight = 19.sp
                     )
-                }
-                // Un widget dont le fournisseur a disparu ne se dessine jamais. S'il reste
-                // dans la liste, il réserve quand même ses lignes → un grand trou noir sous
-                // « WIDGETS ». On ne garde que les vivants, et la grille est calculée sur EUX.
-                val live = remember(wVersion, pkgVersion) {
-                    widgets.filter { act.awm.getAppWidgetInfo(it.optInt("id")) != null }
-                }
-                if (live.isEmpty()) {
-                    Text("Aucun widget. Touche + AJOUTER.", color = Bw.G4, fontSize = 12.sp)
                 } else {
-                    val editing = editWidget
-                    // Compaction : on ne réserve que les lignes réellement occupées.
-                    // Le bloc se cale en haut (on retire les lignes vides au-dessus) et
-                    // s'arrête à la dernière ligne utilisée — pas de place gaspillée.
-                    val rowStart = live.minOf { it.optInt("r") }
-                    val rowEnd = live.maxOf { it.optInt("r") + it.optInt("h", 1) }
-                    val usedRows = (rowEnd - rowStart).coerceAtLeast(1)
+                    val maxRow = (liveItems.maxOfOrNull { it.optInt("r", 0) + it.optInt("h", 1) } ?: 0)
+                    val displayedRows = (maxRow + (if (isEditMode) 2 else 0)).coerceAtLeast(if (isEditMode) 3 else 1)
+                    val cellH = 88.dp
+
                     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
                         val cellW = maxWidth / 4
-                        val cellH = 92.dp
-                        Box(Modifier.fillMaxWidth().height(cellH * usedRows)) {
-                            live.forEach { wo ->
-                                val id = wo.optInt("id")
-                                val info = act.awm.getAppWidgetInfo(id) ?: return@forEach
-                                // clé explicite : sans elle Compose peut recycler la vue d'un
-                                // widget pour un autre id (la factory ne rejoue pas) et on se
-                                // retrouve avec le mauvais widget à la mauvaise place.
-                                androidx.compose.runtime.key(id) {
-                                Box(
-                                    Modifier
-                                        .offset(
-                                            x = cellW * wo.optInt("c"),
-                                            y = cellH * (wo.optInt("r") - rowStart)
+                        val density = LocalDensity.current
+                        val cellW_px = with(density) { cellW.toPx() }
+                        val cellH_px = with(density) { cellH.toPx() }
+
+                        Box(Modifier.fillMaxWidth().height(cellH * displayedRows)) {
+                            // En mode édition : repères subtils de la grille
+                            if (isEditMode) {
+                                for (r in 0 until displayedRows) {
+                                    for (c in 0 until 4) {
+                                        Box(
+                                            Modifier
+                                                .offset(x = cellW * c, y = cellH * r)
+                                                .size(cellW, cellH)
+                                                .padding(2.dp)
+                                                .border(0.5.dp, Bw.G2)
                                         )
-                                        .width(cellW * wo.optInt("w", 1))
-                                        .height(cellH * wo.optInt("h", 1))
-                                        .padding(3.dp)
-                                        // édition EN DIRECT : le widget en cours d'ajustement
-                                        // est encadré, chaque tape se voit immédiatement
-                                        .then(
-                                            if (editing == id) Modifier.border(1.dp, Bw.White)
-                                            else Modifier
-                                        )
-                                ) {
-                                    // La taille doit être ANNONCÉE au fournisseur : sans ça
-                                    // il continue de dessiner pour ses dimensions d'origine
-                                    // et le contenu reste rogné après un redimensionnement.
-                                    val wDp = cellW.value * wo.optInt("w", 1)
-                                    val hDp = cellH.value * wo.optInt("h", 1)
-                                    AndroidView(
-                                        factory = { c ->
-                                            act.widgetHost.createView(c.applicationContext, id, info)
-                                        },
-                                        update = { view ->
-                                            runCatching {
-                                                view.updateAppWidgetSize(
-                                                    android.os.Bundle(),
-                                                    wDp.toInt(), hDp.toInt(), wDp.toInt(), hDp.toInt()
-                                                )
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    Text(
-                                        "✎",
-                                        color = if (editing == id) Bw.White else Bw.G4, fontSize = 11.sp,
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .background(Bw.Black)
-                                            .border(1.dp, if (editing == id) Bw.White else Bw.G3)
-                                            .clickable { editWidget = if (editing == id) null else id }
-                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    }
+                                }
+                            }
+
+                            // Cadre d'accroche (snap preview) lors du déplacement
+                            val curDraggingKey = draggingKey
+                            val curResizingKey = resizingKey
+                            if (curDraggingKey != null) {
+                                val draggedItem = liveItems.find { blockKey(it) == curDraggingKey }
+                                if (draggedItem != null) {
+                                    val deltaC = (dragOffset.x / cellW_px).roundToInt()
+                                    val deltaR = (dragOffset.y / cellH_px).roundToInt()
+                                    val snapC = (dragStartC + deltaC).coerceIn(0, 4 - draggedItem.optInt("w", 1))
+                                    val snapR = (dragStartR + deltaR).coerceAtLeast(0)
+                                    Box(
+                                        Modifier
+                                            .offset(x = cellW * snapC, y = cellH * snapR)
+                                            .size(cellW * draggedItem.optInt("w", 1), cellH * draggedItem.optInt("h", 1))
+                                            .padding(3.dp)
+                                            .border(1.dp, Bw.White)
+                                            .background(androidx.compose.ui.graphics.Color(0x33FFFFFF))
                                     )
                                 }
+                            } else if (curResizingKey != null) {
+                                val resizedItem = liveItems.find { blockKey(it) == curResizingKey }
+                                if (resizedItem != null) {
+                                    val deltaW = (resizeOffset.x / cellW_px).roundToInt()
+                                    val deltaH = (resizeOffset.y / cellH_px).roundToInt()
+                                    val snapW = (resizeStartW + deltaW).coerceIn(1, 4 - resizedItem.optInt("c", 0))
+                                    val snapH = (resizeStartH + deltaH).coerceIn(1, 8)
+                                    Box(
+                                        Modifier
+                                            .offset(
+                                                x = cellW * resizedItem.optInt("c", 0),
+                                                y = cellH * resizedItem.optInt("r", 0)
+                                            )
+                                            .size(cellW * snapW, cellH * snapH)
+                                            .padding(3.dp)
+                                            .border(1.dp, Bw.White)
+                                            .background(androidx.compose.ui.graphics.Color(0x33FFFFFF))
+                                    )
+                                }
+                            }
+
+                            liveItems.forEach { item ->
+                                val key = blockKey(item)
+                                val isThisDragging = (key == draggingKey)
+                                val isThisResizing = (key == resizingKey)
+                                val isThisSelected = (key == selectedKey)
+
+                                val itemC = item.optInt("c", 0)
+                                val itemR = item.optInt("r", 0)
+                                val itemW = item.optInt("w", 1)
+                                val itemH = item.optInt("h", 1)
+
+                                val currentOffsetX = if (isThisDragging) {
+                                    cellW * dragStartC + with(density) { dragOffset.x.toDp() }
+                                } else {
+                                    cellW * itemC
+                                }
+                                val currentOffsetY = if (isThisDragging) {
+                                    cellH * dragStartR + with(density) { dragOffset.y.toDp() }
+                                } else {
+                                    cellH * itemR
+                                }
+
+                                val currentW = if (isThisResizing) {
+                                    val deltaW = (resizeOffset.x / cellW_px).roundToInt()
+                                    cellW * (resizeStartW + deltaW).coerceIn(1, 4 - itemC)
+                                } else {
+                                    cellW * itemW
+                                }
+                                val currentH = if (isThisResizing) {
+                                    val deltaH = (resizeOffset.y / cellH_px).roundToInt()
+                                    cellH * (resizeStartH + deltaH).coerceIn(1, 8)
+                                } else {
+                                    cellH * itemH
+                                }
+
+                                androidx.compose.runtime.key(key) {
+                                    Box(
+                                        Modifier
+                                            .offset(x = currentOffsetX, y = currentOffsetY)
+                                            .size(width = currentW, height = currentH)
+                                            .padding(3.dp)
+                                            .background(Bw.Black)
+                                            .border(
+                                                1.dp,
+                                                when {
+                                                    isThisSelected -> Bw.White
+                                                    isEditMode -> Bw.G4
+                                                    else -> Bw.G3
+                                                }
+                                            )
+                                    ) {
+                                        BlockContent(
+                                            item = item,
+                                            isEditMode = isEditMode,
+                                            onLaunch = { pkg -> launch(pkg) },
+                                            onOpenFolder = { name -> openFolder = name },
+                                            onLongClick = {
+                                                if (!isEditMode) {
+                                                    if (item.optString("type") == "app") {
+                                                        menuFor = item.optString("pkg")
+                                                    } else if (item.optString("type") == "folder") {
+                                                        openFolder = item.optString("name")
+                                                    } else {
+                                                        isEditMode = true
+                                                        selectedKey = key
+                                                    }
+                                                }
+                                            },
+                                            widgetHost = act.widgetHost,
+                                            awm = act.awm,
+                                            labelOf = labelOf
+                                        )
+
+                                        if (isEditMode) {
+                                            // Surface de glisser-déposer sur tout le bloc
+                                            Box(
+                                                Modifier
+                                                    .fillMaxSize()
+                                                    .clickable { selectedKey = key }
+                                                    .pointerInput(key) {
+                                                        detectDragGestures(
+                                                            onDragStart = {
+                                                                selectedKey = key
+                                                                draggingKey = key
+                                                                dragOffset = Offset.Zero
+                                                                dragStartC = itemC
+                                                                dragStartR = itemR
+                                                                isInteracting = true
+                                                            },
+                                                            onDrag = { change, amount ->
+                                                                change.consume()
+                                                                dragOffset += amount
+                                                            },
+                                                            onDragEnd = {
+                                                                val deltaC = (dragOffset.x / cellW_px).roundToInt()
+                                                                val deltaR = (dragOffset.y / cellH_px).roundToInt()
+                                                                val targetC = (dragStartC + deltaC).coerceIn(0, 4 - itemW)
+                                                                val targetR = (dragStartR + deltaR).coerceAtLeast(0)
+                                                                act.adjustGridItemPosition(key, targetC, targetR)
+                                                                draggingKey = null
+                                                                dragOffset = Offset.Zero
+                                                                isInteracting = false
+                                                            },
+                                                            onDragCancel = {
+                                                                draggingKey = null
+                                                                dragOffset = Offset.Zero
+                                                                isInteracting = false
+                                                            }
+                                                        )
+                                                    }
+                                            )
+
+                                            // Bouton de suppression (coin supérieur droit)
+                                            Box(
+                                                Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .clickable { act.removeGridItem(key) }
+                                                    .padding(6.dp)
+                                            ) {
+                                                Text("✕", color = Bw.G4, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            }
+
+                                            // Poignée de redimensionnement (coin inférieur droit)
+                                            Box(
+                                                Modifier
+                                                    .size(36.dp)
+                                                    .align(Alignment.BottomEnd)
+                                                    .pointerInput(key) {
+                                                        detectDragGestures(
+                                                            onDragStart = {
+                                                                selectedKey = key
+                                                                resizingKey = key
+                                                                resizeOffset = Offset.Zero
+                                                                resizeStartW = itemW
+                                                                resizeStartH = itemH
+                                                                isInteracting = true
+                                                            },
+                                                            onDrag = { change, amount ->
+                                                                change.consume()
+                                                                resizeOffset += amount
+                                                            },
+                                                            onDragEnd = {
+                                                                val deltaW = (resizeOffset.x / cellW_px).roundToInt()
+                                                                val deltaH = (resizeOffset.y / cellH_px).roundToInt()
+                                                                val targetW = (resizeStartW + deltaW).coerceIn(1, 4 - itemC)
+                                                                val targetH = (resizeStartH + deltaH).coerceIn(1, 8)
+                                                                act.adjustGridItemSize(key, targetW, targetH)
+                                                                resizingKey = null
+                                                                resizeOffset = Offset.Zero
+                                                                isInteracting = false
+                                                            },
+                                                            onDragCancel = {
+                                                                resizingKey = null
+                                                                resizeOffset = Offset.Zero
+                                                                isInteracting = false
+                                                            }
+                                                        )
+                                                    }
+                                            ) {
+                                                Text(
+                                                    "⌟",
+                                                    color = if (isThisSelected) Bw.White else Bw.G4,
+                                                    fontSize = 18.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                    /* Barre d'ajustement sous la grille : le widget bouge sous les yeux,
-                       plus d'aller-retour aveugle dans un menu. */
-                    if (editing != null && widgets.any { it.optInt("id") == editing }) {
-                        Spacer(Modifier.height(6.dp))
+
+                    // Barre d'ajustement précise (flèches et L± H±) pour le bloc sélectionné
+                    if (isEditMode && selectedKey != null && liveItems.any { blockKey(it) == selectedKey }) {
+                        Spacer(Modifier.height(8.dp))
+                        val selectedItem = liveItems.first { blockKey(it) == selectedKey }
+                        val selLabel = when (selectedItem.optString("type")) {
+                            "app" -> (labelOf[selectedItem.optString("pkg")] ?: selectedItem.optString("pkg")).lowercase()
+                            "folder" -> selectedItem.optString("name").lowercase()
+                            "widget" -> "widget"
+                            else -> "bloc"
+                        }
+                        Text(
+                            "SÉLECTION : $selLabel (${selectedItem.optInt("w", 1)}×${selectedItem.optInt("h", 1)})",
+                            color = Bw.G4, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(
                                 "←" to intArrayOf(-1, 0, 0, 0), "→" to intArrayOf(1, 0, 0, 0),
@@ -941,7 +1243,7 @@ private fun LauncherScreen() {
                                     modifier = Modifier
                                         .weight(1f)
                                         .border(1.dp, Bw.G3)
-                                        .clickable { act.adjustWidget(editing, d[0], d[1], d[2], d[3]) }
+                                        .clickable { act.adjustGridItem(selectedKey!!, d[0], d[1], d[2], d[3]) }
                                         .padding(vertical = 10.dp)
                                 )
                             }
@@ -954,7 +1256,7 @@ private fun LauncherScreen() {
                                 modifier = Modifier
                                     .weight(1f)
                                     .border(1.dp, Bw.G3)
-                                    .clickable { act.removeWidget(editing); editWidget = null }
+                                    .clickable { act.removeGridItem(selectedKey!!); selectedKey = null }
                                     .padding(vertical = 10.dp)
                             )
                             Text(
@@ -963,73 +1265,13 @@ private fun LauncherScreen() {
                                 modifier = Modifier
                                     .weight(1f)
                                     .background(Bw.White)
-                                    .clickable { editWidget = null }
+                                    .clickable { selectedKey = null }
                                     .padding(vertical = 10.dp)
                             )
                         }
                     }
                 }
                 Spacer(Modifier.height(18.dp))
-            }
-
-            /* ----- Épinglés + dossiers ----- */
-            items((0 until pinned.length()).map { pinned.getJSONObject(it) }) { item ->
-                when (item.optString("type")) {
-                    "app" -> {
-                        val pkg = item.optString("pkg")
-                        Text(
-                            (labelOf[pkg] ?: pkg).lowercase(),
-                            color = Bw.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .combinedClickable(
-                                    onClick = { launch(pkg) },
-                                    onLongClick = { menuFor = pkg }
-                                )
-                                .padding(vertical = 9.dp)
-                        )
-                    }
-                    "folder" -> {
-                        val name = item.optString("name")
-                        val open = openFolder == name
-                        Text(
-                            (if (open) "▾ " else "▸ ") + name.lowercase(),
-                            color = Bw.G5, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .combinedClickable(
-                                    onClick = { openFolder = if (open) null else name },
-                                    onLongClick = { removeFolder(name) }
-                                )
-                                .padding(vertical = 9.dp)
-                        )
-                        if (open) {
-                            val apps = item.getJSONArray("apps")
-                            for (j in 0 until apps.length()) {
-                                val pkg = apps.getString(j)
-                                Text(
-                                    (labelOf[pkg] ?: pkg).lowercase(),
-                                    color = Bw.White, fontSize = 19.sp,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .combinedClickable(
-                                            onClick = { launch(pkg) },
-                                            onLongClick = { menuFor = pkg }
-                                        )
-                                        .padding(start = 26.dp, top = 7.dp, bottom = 7.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            if (pinned.length() == 0) {
-                item {
-                    Text(
-                        "APPS → appui long sur une app pour l'épingler ici.",
-                        color = Bw.G4, fontSize = 13.sp, lineHeight = 21.sp
-                    )
-                }
             }
         }
 
@@ -1421,11 +1663,20 @@ private fun LauncherScreen() {
                 menuFor = null
             }
             Spacer(Modifier.height(10.dp))
-            BwButton("Épingler à l'accueil", ghost = true) { pinApp(pkg); menuFor = null }
+            val isPinned = Store.grid().any { it.optString("type") == "app" && it.optString("pkg") == pkg }
+            if (!isPinned) {
+                BwButton("Épingler à l'accueil", ghost = true) { pinApp(pkg); menuFor = null }
+            } else {
+                BwButton("Organiser sur l'accueil", ghost = true) {
+                    isEditMode = true
+                    selectedKey = "app_$pkg"
+                    menuFor = null
+                }
+                Spacer(Modifier.height(10.dp))
+                BwButton("Retirer de l'accueil", ghost = true) { unpin(pkg); menuFor = null }
+            }
             Spacer(Modifier.height(10.dp))
             BwButton("Mettre dans un dossier", ghost = true) { pickFolderFor = pkg; menuFor = null }
-            Spacer(Modifier.height(10.dp))
-            BwButton("Retirer de l'accueil", ghost = true) { unpin(pkg); menuFor = null }
 
             Spacer(Modifier.height(22.dp))
             Label("Android")
@@ -1522,6 +1773,148 @@ private fun LauncherScreen() {
         }
     }
 
+    /* ----- Overlay : consultation / gestion du contenu d'un dossier ----- */
+    openFolder?.let { name ->
+        val list = Store.grid()
+        val folder = list.find { it.optString("type") == "folder" && it.optString("name") == name }
+        val apps = folder?.optJSONArray("apps") ?: JSONArray()
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Bw.Black)
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .padding(24.dp)
+        ) {
+            Spacer(Modifier.height(20.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    name.uppercase(),
+                    color = Bw.White, fontSize = 20.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp
+                )
+                Text(
+                    "FERMER",
+                    color = Bw.G4, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+                    modifier = Modifier
+                        .border(1.dp, Bw.G3)
+                        .clickable { openFolder = null }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            if (apps.length() == 0) {
+                Text(
+                    "Ce dossier est vide. Dans APPS, fais un appui long sur une app pour l'ajouter.",
+                    color = Bw.G4, fontSize = 13.sp, lineHeight = 20.sp
+                )
+            } else {
+                LazyColumn(Modifier.weight(1f)) {
+                    items(apps.length()) { idx ->
+                        val pkg = apps.getString(idx)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { launch(pkg); openFolder = null },
+                                    onLongClick = { menuFor = pkg }
+                                )
+                                .padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                (labelOf[pkg] ?: pkg).lowercase(),
+                                color = Bw.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "RETIRER",
+                                color = Bw.G4, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+                                modifier = Modifier
+                                    .border(1.dp, Bw.G3)
+                                    .clickable {
+                                        val kept = JSONArray()
+                                        for (j in 0 until apps.length()) {
+                                            if (j != idx) kept.put(apps.getString(j))
+                                        }
+                                        folder?.put("apps", kept)
+                                        Store.saveGrid(list)
+                                        layoutVersion++
+                                        Flash.show("App retirée du dossier")
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            BwButton("Supprimer ce dossier", ghost = true) {
+                removeFolder(name)
+            }
+        }
+    }
+
+    /* ----- Overlay : création d'un nouveau dossier depuis l'accueil ----- */
+    if (showNewFolderDialog) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Bw.Black)
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .imePadding()
+                .padding(28.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                "CRÉER UN DOSSIER",
+                color = Bw.White, fontSize = 18.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp
+            )
+            Spacer(Modifier.height(16.dp))
+            OutlinedTextField(
+                value = newFolderNameInput,
+                onValueChange = { newFolderNameInput = it },
+                label = { Text("NOM DU DOSSIER", fontSize = 10.sp, letterSpacing = 2.sp) },
+                modifier = Modifier.fillMaxWidth(),
+                colors = bwFieldColors(),
+                textStyle = TextStyle(fontSize = 15.sp),
+                singleLine = true
+            )
+            Spacer(Modifier.height(16.dp))
+            BwButton("Créer", enabled = newFolderNameInput.isNotBlank()) {
+                val name = newFolderNameInput.trim()
+                val list = Store.grid().toMutableList()
+                if (list.none { it.optString("type") == "folder" && it.optString("name") == name }) {
+                    val (c, r) = act.findFreeSlot(list, 2, 1)
+                    list.add(
+                        JSONObject()
+                            .put("type", "folder")
+                            .put("name", name)
+                            .put("apps", JSONArray())
+                            .put("c", c)
+                            .put("r", r)
+                            .put("w", 2)
+                            .put("h", 1)
+                    )
+                    Store.saveGrid(list)
+                    layoutVersion++
+                    Flash.show("Dossier créé")
+                } else {
+                    Flash.show("Un dossier avec ce nom existe déjà")
+                }
+                newFolderNameInput = ""
+                showNewFolderDialog = false
+            }
+            Spacer(Modifier.height(10.dp))
+            BwButton("Annuler", ghost = true) {
+                newFolderNameInput = ""
+                showNewFolderDialog = false
+            }
+        }
+    }
+
     /* ----- Visite guidée (par-dessus tout, à la première ouverture) ----- */
     if (!onboarded && section == null) {
         TourOverlay(
@@ -1587,4 +1980,108 @@ private fun LauncherScreen() {
 
     /* ----- Retours d'action (« c'est fait ») — toujours en dernier : au-dessus de tout ----- */
     FlashHost()
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BlockContent(
+    item: JSONObject,
+    isEditMode: Boolean,
+    onLaunch: (String) -> Unit,
+    onOpenFolder: (String) -> Unit,
+    onLongClick: () -> Unit,
+    widgetHost: android.appwidget.AppWidgetHost,
+    awm: android.appwidget.AppWidgetManager,
+    labelOf: Map<String, String>
+) {
+    val type = item.optString("type")
+    val w = item.optInt("w", 1)
+    val h = item.optInt("h", 1)
+
+    when (type) {
+        "app" -> {
+            val pkg = item.optString("pkg")
+            val label = (labelOf[pkg] ?: pkg).lowercase()
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .combinedClickable(
+                        enabled = !isEditMode,
+                        onClick = { onLaunch(pkg) },
+                        onLongClick = onLongClick
+                    )
+                    .padding(8.dp),
+                contentAlignment = if (w == 1 && h == 1) Alignment.Center else Alignment.CenterStart
+            ) {
+                Text(
+                    text = label,
+                    color = Bw.White,
+                    fontSize = when {
+                        w == 1 && h == 1 -> 12.sp
+                        w == 2 && h == 1 -> 15.sp
+                        w >= 3 && h == 1 -> 20.sp
+                        else -> 17.sp
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = if (h == 1) (if (w == 1) 2 else 1) else 3,
+                    textAlign = if (w == 1 && h == 1) TextAlign.Center else TextAlign.Start
+                )
+            }
+        }
+        "folder" -> {
+            val name = item.optString("name")
+            val apps = item.optJSONArray("apps") ?: JSONArray()
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .combinedClickable(
+                        enabled = !isEditMode,
+                        onClick = { onOpenFolder(name) },
+                        onLongClick = onLongClick
+                    )
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "▾ " + name.lowercase(),
+                    color = Bw.G5,
+                    fontSize = when {
+                        w == 1 && h == 1 -> 12.sp
+                        w >= 3 -> 18.sp
+                        else -> 15.sp
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+                Text(
+                    text = "${apps.length()} app" + if (apps.length() > 1) "s" else "",
+                    color = Bw.G4,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+        "widget" -> {
+            val id = item.optInt("id")
+            val info = awm.getAppWidgetInfo(id)
+            if (info != null) {
+                AndroidView(
+                    factory = { c ->
+                        widgetHost.createView(c.applicationContext, id, info)
+                    },
+                    update = { view ->
+                        runCatching {
+                            val wDp = (w * 90)
+                            val hDp = (h * 88)
+                            view.updateAppWidgetSize(
+                                android.os.Bundle(),
+                                wDp, hDp, wDp, hDp
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
 }
