@@ -290,6 +290,25 @@ object Store {
         sp.edit().putString("sleep_cutoff_time", time).apply()
     }
 
+    fun isMaintenanceActive(): Boolean {
+        val until = sp.getLong("maintenance_until", 0L)
+        if (until <= 0L) return false
+        if (System.currentTimeMillis() >= until) {
+            clearMaintenance()
+            return false
+        }
+        return true
+    }
+
+    fun setMaintenance(minutes: Int = 15) {
+        val until = System.currentTimeMillis() + minutes * 60 * 1000L
+        sp.edit().putLong("maintenance_until", until).apply()
+    }
+
+    fun clearMaintenance() {
+        sp.edit().remove("maintenance_until").apply()
+    }
+
     fun nextUnlockTimestamp(): Long {
         val cal = Calendar.getInstance()
         if (cal.get(Calendar.HOUR_OF_DAY) >= 5) {
@@ -377,6 +396,7 @@ object Store {
 
         val onTime = (curH < cutH) || (curH == cutH && curM <= cutM)
         val unlockTime = nextUnlockTimestamp()
+        clearMaintenance()
 
         sp.edit()
             .putString("closed_day_date", dayKey())

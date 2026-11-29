@@ -10,5 +10,6 @@ class LifeOSApp : Application() {
         CrashReporter.install(this)
         CrashReporter.uploadPending(this)
         Notifs.ensureChannel(this)
+        InstallGuard.start(this)
     }
 }

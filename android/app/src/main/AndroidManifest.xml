@@ -121,6 +121,8 @@
         <action android:name="fr.bellenguez.lifeos.RESET_STREAK" />
         <action android:name="fr.bellenguez.lifeos.UNLOCK_SLEEP" />
         <action android:name="fr.bellenguez.lifeos.LOCK_SLEEP" />
+        <action android:name="fr.bellenguez.lifeos.ALLOW_UPDATES" />
+        <action android:name="fr.bellenguez.lifeos.DISALLOW_UPDATES" />
     </intent-filter>
 </receiver>
 

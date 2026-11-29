@@ -31,6 +31,15 @@ class AdminCommandReceiver : BroadcastReceiver() {
                 context.startActivity(sleepIntent)
                 Flash.show("Sommeil activé")
             }
+            "fr.bellenguez.lifeos.ALLOW_UPDATES" -> {
+                val mins = intent.getIntExtra("duration", 15).coerceIn(1, 120)
+                Store.setMaintenance(mins)
+                Flash.show("Maintenance active : Play Store débloqué ($mins min)")
+            }
+            "fr.bellenguez.lifeos.DISALLOW_UPDATES" -> {
+                Store.clearMaintenance()
+                Flash.show("Maintenance terminée : Play Store rebloqué")
+            }
         }
     }
 }

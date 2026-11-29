@@ -4,8 +4,13 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Client Supabase minimal (auth + user_state) en REST pur.
@@ -22,6 +27,16 @@ object Supa {
 
     private val http = OkHttpClient()
     private val jsonType = "application/json".toMediaType()
+
+    /* Realtime Supabase : le polling reste le filet de sécurité (réseau coupé,
+       serveur en veille…), mais un changement poussé par un autre appareil est
+       désormais importé dès que Supabase le publie. */
+    private val realtimeLock = Any()
+    private val realtimeExecutor = Executors.newSingleThreadScheduledExecutor()
+    private var realtimeSocket: WebSocket? = null
+    private var realtimeUserId: String? = null
+    private var realtimeOnChange: (() -> Unit)? = null
+    private var realtimeWanted = false
 
     class AuthError(message: String) : Exception(message)
 
@@ -151,6 +166,89 @@ object Supa {
                 changed
             } ?: false
         } catch (_: Exception) { false }
+    }
+
+    /**
+     * Écoute les changements de `user_state` du compte connecté. La callback est
+     * appelée seulement si la fusion a réellement importé une donnée distante.
+     * À appeler pendant qu'une interface LifeOS est visible, puis arrêter à sa
+     * destruction : pas de socket persistant inutile en arrière-plan.
+     */
+    fun startRealtime(onChange: () -> Unit) {
+        val s = Store.session() ?: return
+        synchronized(realtimeLock) {
+            realtimeOnChange = onChange
+            realtimeWanted = true
+            if (realtimeSocket != null && realtimeUserId == s.userId) return
+            realtimeSocket?.cancel()
+            realtimeSocket = null
+            connectRealtime(s)
+        }
+    }
+
+    fun stopRealtime() {
+        synchronized(realtimeLock) {
+            realtimeWanted = false
+            realtimeOnChange = null
+            realtimeUserId = null
+            realtimeSocket?.close(1000, "interface fermée")
+            realtimeSocket = null
+        }
+    }
+
+    private fun connectRealtime(s: Session) {
+        realtimeUserId = s.userId
+        val url = URL.replaceFirst("https://", "wss://") +
+            "/realtime/v1/websocket?apikey=$ANON&vsn=1.0.0"
+        val req = Request.Builder().url(url).build()
+        realtimeSocket = http.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(ws: WebSocket, response: Response) {
+                val topic = "realtime:public:user_state"
+                // Le jeton est envoyé avant le join : Realtime applique alors les
+                // mêmes règles RLS que les appels REST de l'application.
+                ws.send(JSONObject()
+                    .put("topic", topic).put("event", "access_token")
+                    .put("payload", JSONObject().put("access_token", s.access)).put("ref", "0").toString())
+                val changes = JSONArray().put(JSONObject()
+                    .put("event", "*").put("schema", "public").put("table", "user_state")
+                    .put("filter", "user_id=eq.${s.userId}"))
+                val config = JSONObject()
+                    .put("broadcast", JSONObject().put("self", false))
+                    .put("presence", JSONObject())
+                    .put("postgres_changes", changes)
+                    .put("private", false)
+                    .put("access_token", s.access)
+                ws.send(JSONObject()
+                    .put("topic", topic).put("event", "phx_join")
+                    .put("payload", JSONObject().put("config", config)).put("ref", "1").toString())
+            }
+
+            override fun onMessage(ws: WebSocket, text: String) {
+                try {
+                    if (JSONObject(text).optString("event") != "postgres_changes") return
+                    Thread {
+                        if (pollAndPull()) {
+                            synchronized(realtimeLock) { realtimeOnChange }?.invoke()
+                        }
+                    }.start()
+                } catch (_: Exception) { }
+            }
+
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) = reconnectRealtime(s)
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) = reconnectRealtime(s)
+        })
+    }
+
+    private fun reconnectRealtime(s: Session) {
+        synchronized(realtimeLock) {
+            if (!realtimeWanted || realtimeUserId != s.userId) return
+            realtimeSocket = null
+            realtimeExecutor.schedule({
+                synchronized(realtimeLock) {
+                    if (realtimeWanted && realtimeSocket == null && realtimeUserId == s.userId) connectRealtime(s)
+                }
+            }, 3, TimeUnit.SECONDS)
+        }
     }
 
     private fun refreshAndSave(old: Session): Session {

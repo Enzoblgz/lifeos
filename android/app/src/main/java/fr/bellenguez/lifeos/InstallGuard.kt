@@ -166,23 +166,25 @@ object InstallGuard {
                     }
 
                     // 2. Surveillance anti-installation et anti-stores
-                    val fg = getForegroundPackage(appContext)
-                    if (isForbidden(fg)) {
-                        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
-                            addCategory(Intent.CATEGORY_HOME)
-                            addFlags(
-                                Intent.FLAG_ACTIVITY_NEW_TASK or
-                                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                                Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            )
-                        }
-                        appContext.startActivity(homeIntent)
+                    if (!Store.isMaintenanceActive()) {
+                        val fg = getForegroundPackage(appContext)
+                        if (isForbidden(fg)) {
+                            val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                                addCategory(Intent.CATEGORY_HOME)
+                                addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                )
+                            }
+                            appContext.startActivity(homeIntent)
 
-                        val now = System.currentTimeMillis()
-                        if (now - lastBlockedTime > 2000L) {
-                            lastBlockedTime = now
-                            mainHandler.post {
-                                Flash.show("Téléchargement d'applications strictement interdit")
+                            val now = System.currentTimeMillis()
+                            if (now - lastBlockedTime > 2000L) {
+                                lastBlockedTime = now
+                                mainHandler.post {
+                                    Flash.show("Téléchargement d'applications strictement interdit")
+                                }
                             }
                         }
                     }
