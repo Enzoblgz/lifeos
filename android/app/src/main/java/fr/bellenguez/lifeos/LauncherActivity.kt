@@ -44,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -102,6 +103,12 @@ class LauncherActivity : ComponentActivity() {
             val replacing = i?.getBooleanExtra(Intent.EXTRA_REPLACING, false) ?: false
             if (i?.action == Intent.ACTION_PACKAGE_REMOVED && pkg != null && !replacing) {
                 Store.forgetApp(pkg)
+            }
+            if (i?.action == Intent.ACTION_PACKAGE_ADDED && pkg != null && !replacing) {
+                if (pkg != packageName) {
+                    Flash.show("Installation interdite : $pkg")
+                    c?.let { uninstallApp(it, pkg) }
+                }
             }
             packagesVersion.intValue++
         }
@@ -182,11 +189,8 @@ class LauncherActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // NE PAS rafraîchir la liste d'apps ici : le faire à chaque retour (recents,
-        // clic en dehors du menu des apps ouvertes…) gelait l'accueil le temps de
-        // recharger tous les labels. Le BroadcastReceiver PACKAGE_ADDED/REMOVED/CHANGED
-        // couvre déjà toute vraie installation / désinstallation / désactivation.
-        if (Store.focusActive()) startActivity(Intent(this, BlockerActivity::class.java))
+        if (Store.isDayClosed()) startActivity(Intent(this, SleepActivity::class.java))
+        else if (Store.focusActive()) startActivity(Intent(this, BlockerActivity::class.java))
     }
 
     /**
@@ -412,20 +416,7 @@ private fun appInfo(ctx: Context, pkg: String) {
 }
 
 private fun openStore(ctx: Context, pkg: String) {
-    try {
-        ctx.startActivity(newTask(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$pkg"))))
-    } catch (e: Exception) {
-        try {
-            ctx.startActivity(
-                newTask(
-                    Intent(
-                        Intent.ACTION_VIEW,
-                        android.net.Uri.parse("https://play.google.com/store/apps/details?id=$pkg")
-                    )
-                )
-            )
-        } catch (_: Exception) {}
-    }
+    Flash.show("Téléchargement d'applications strictement interdit")
 }
 
 /** Une app système ne se désinstalle pas : on renvoie vers Infos (désactiver / désinstaller la MAJ). */
@@ -477,6 +468,7 @@ private var appsCache: List<Pair<String, String>> = emptyList()
 private fun queryApps(pm: android.content.pm.PackageManager): List<Pair<String, String>> {
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     return pm.queryIntentActivities(intent, 0)
+        .filter { !InstallGuard.isForbidden(it.activityInfo.packageName) }
         .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
         .distinctBy { it.first }
         .sortedBy { it.second.lowercase() }
@@ -596,6 +588,13 @@ private fun LauncherScreen() {
             if (Store.auditStreak()) dataVersion++
         }
     }
+    DisposableEffect(Unit) {
+        Supa.startRealtime {
+            dataVersion++
+            Notifs.schedule(ctx)
+        }
+        onDispose { Supa.stopRealtime() }
+    }
     // sync : rapatrie les changements faits sur l'ordi (< 5 s)
     LaunchedEffect(Unit) {
         while (true) {
@@ -609,6 +608,10 @@ private fun LauncherScreen() {
     fun pushAsync() { Thread { Supa.tryPush() }.start(); Notifs.schedule(ctx) }
 
     fun launch(pkg: String) {
+        if (InstallGuard.isForbidden(pkg)) {
+            Flash.show("Téléchargement d'applications strictement interdit")
+            return
+        }
         pm.getLaunchIntentForPackage(pkg)?.let { ctx.startActivity(it) }
     }
 
@@ -755,17 +758,62 @@ private fun LauncherScreen() {
             )
         }
         Spacer(Modifier.height(14.dp))
+        val hasNn = remember(blocks) { blocks.any { it.nn } }
+        val nnOk = remember(blocks, checks) { hasNn && blocks.filter { it.nn }.all { it.id in checks } }
+        val isDayClosed = remember(tick, dataVersion, homeSig) { Store.isDayClosed() }
+        val cutoff = remember(tick, dataVersion, homeSig) { Store.sleepCutoff() }
+
         Text(
             when {
+                isDayClosed -> "JOURNÉE FERMÉE · SOMMEIL"
                 blocks.isEmpty() -> "RIEN DE PLANIFIÉ — PLANIFIER"
                 target != null -> "› ${blocks[target].name.uppercase()}"
                 else -> "JOURNÉE TERMINÉE"
             },
             color = if (target != null) Bw.White else Bw.G4,
             fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
-            modifier = Modifier.tourAnchor(tourState, "now").clickable { section = "plan" }
+            modifier = Modifier.tourAnchor(tourState, "now").clickable {
+                if (isDayClosed) ctx.startActivity(Intent(ctx, SleepActivity::class.java))
+                else section = "plan"
+            }
         )
-        if (target != null) {
+        if (isDayClosed) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "OUVRIR L'ÉCRAN SOMMEIL",
+                color = Bw.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Bw.G4)
+                    .clickable { ctx.startActivity(Intent(ctx, SleepActivity::class.java)) }
+                    .padding(vertical = 12.dp)
+            )
+        } else if (nnOk) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "CLOSE THE DAY",
+                color = Bw.Black, fontSize = 10.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Bw.White)
+                    .clickable {
+                        val onTime = Store.closeDay()
+                        InstallGuard.disableTetheringAndNetwork(ctx)
+                        SleepManager.scheduleUnlock(ctx)
+                        if (onTime) {
+                            Flash.show("Journée fermée à l'heure ! Streak +1")
+                        } else {
+                            Flash.show("Fermée après $cutoff : Streak remis à zéro")
+                        }
+                        dataVersion++
+                        pushAsync()
+                        ctx.startActivity(Intent(ctx, SleepActivity::class.java))
+                    }
+                    .padding(vertical = 12.dp)
+            )
+        } else if (target != null) {
             Spacer(Modifier.height(10.dp))
             Text(
                 "ENTRER EN FOCUS",
@@ -1692,8 +1740,6 @@ private fun LauncherScreen() {
             }
             Spacer(Modifier.height(10.dp))
             BwButton("Infos de l'app", ghost = true) { appInfo(ctx, pkg); menuFor = null }
-            Spacer(Modifier.height(10.dp))
-            BwButton("Voir dans le store", ghost = true) { openStore(ctx, pkg); menuFor = null }
             Spacer(Modifier.height(10.dp))
             if (system) {
                 Text(

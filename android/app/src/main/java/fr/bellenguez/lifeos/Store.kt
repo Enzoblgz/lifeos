@@ -283,13 +283,119 @@ object Store {
     }
 
     fun isValidated(): Boolean = sp.getBoolean("valid-${dayKey()}", false)
-    fun validateDay() {
+
+    /** Heure limite de coucher pour valider la streak (ex. "23:00", modifiable entre 22h et 23h). */
+    fun sleepCutoff(): String = sp.getString("sleep_cutoff_time", "23:00") ?: "23:00"
+    fun setSleepCutoff(time: String) {
+        sp.edit().putString("sleep_cutoff_time", time).apply()
+    }
+
+    fun nextUnlockTimestamp(): Long {
+        val cal = Calendar.getInstance()
+        if (cal.get(Calendar.HOUR_OF_DAY) >= 5) {
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        cal.set(Calendar.HOUR_OF_DAY, 5)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    fun sleepUnlockTime(): Long {
+        val t = sp.getLong("sleep_unlock_time", 0L)
+        return if (t > 0L) t else nextUnlockTimestamp()
+    }
+
+    /** Indique si la journée a été clôturée (mode sommeil actif jusqu'au lendemain à 05:00). */
+    fun isDayClosed(): Boolean {
+        val unlockTime = sp.getLong("sleep_unlock_time", 0L)
+        if (unlockTime > 0L) {
+            if (System.currentTimeMillis() >= unlockTime) {
+                clearDayClosed()
+                return false
+            }
+            return true
+        }
+
+        val closedDate = sp.getString("closed_day_date", null) ?: return false
+        val cal = Calendar.getInstance()
+        val curHour = cal.get(Calendar.HOUR_OF_DAY)
+        val today = dayKey()
+        val yesterday = dateKey(-1)
+
+        // Verrouillé le jour même après fermeture
+        if (closedDate == today) {
+            val closedTime = sp.getLong("closed_day_time", 0L)
+            if (closedTime > 0) {
+                val cCal = Calendar.getInstance().apply { timeInMillis = closedTime }
+                if (cCal.get(Calendar.HOUR_OF_DAY) < 5 && curHour >= 5) {
+                    clearDayClosed()
+                    return false
+                }
+            }
+            return true
+        }
+        // Et le lendemain matin tant qu'il n'est pas 05:00
+        if (closedDate == yesterday && curHour < 5) return true
+
+        clearDayClosed()
+        return false
+    }
+
+    fun clearDayClosed() {
+        sp.edit()
+            .remove("closed_day_date")
+            .remove("closed_day_time")
+            .remove("sleep_unlock_time")
+            .apply()
+    }
+
+    /**
+     * Clôture de la journée ("CLOSE THE DAY") :
+     * - Accessible à tout moment si tous les NN sont cochés.
+     * - Compare l'heure de clôture avec l'heure limite (ex. 23h00).
+     * - Si clôturée <= heure limite : streak + 1, validée !
+     * - Si clôturée > heure limite : streak non validée (remise à 0).
+     * - Enregistre la fermeture pour verrouiller le téléphone jusqu'à demain 05:00.
+     * Renvoie true si la journée a été fermée à l'heure (streak validée), false sinon.
+     */
+    fun closeDay(): Boolean {
         val blocks = Schedule.today()
         val hasNn = blocks.any { it.nn }
         val done = checks()
-        if (!hasNn || blocks.filter { it.nn }.any { it.id !in done }) return
-        sp.edit().putBoolean("valid-${dayKey()}", true).apply()
-        streak = streak + 1
+        if (!hasNn || blocks.filter { it.nn }.any { it.id !in done }) return false
+
+        val cal = Calendar.getInstance()
+        val curH = cal.get(Calendar.HOUR_OF_DAY)
+        val curM = cal.get(Calendar.MINUTE)
+
+        val cutoff = sleepCutoff()
+        val parts = cutoff.split(":")
+        val cutH = parts.getOrNull(0)?.toIntOrNull() ?: 23
+        val cutM = parts.getOrNull(1)?.toIntOrNull() ?: 0
+
+        val onTime = (curH < cutH) || (curH == cutH && curM <= cutM)
+        val unlockTime = nextUnlockTimestamp()
+
+        sp.edit()
+            .putString("closed_day_date", dayKey())
+            .putLong("closed_day_time", System.currentTimeMillis())
+            .putLong("sleep_unlock_time", unlockTime)
+            .putBoolean("valid-${dayKey()}", onTime)
+            .apply()
+
+        if (onTime) {
+            streak = streak + 1
+        } else {
+            // Clôture après l'heure limite : streak non validée (remise à zéro)
+            streak = 0
+        }
+        return onTime
+    }
+
+    fun validateDay() {
+        closeDay()
     }
 
     var streak: Int
@@ -298,10 +404,8 @@ object Store {
 
     /**
      * Audit du streak : chaque jour écoulé depuis le dernier audit est jugé.
-     * - jour validé → rien (le +1 a été fait à la validation)
-     * - jour sans aucun NN planifié → streak remis à zéro
-     * - tous les NN cochés mais journée non validée (oubli du bouton) → +1, rattrapé
-     * - sinon → jour raté, streak remis à zéro
+     * - jour fermé à l'heure (valid-$key = true) → streak conservé
+     * - jour non fermé ou fermé après l'heure limite → jour raté, streak remis à zéro
      * Appelé au démarrage et au changement de jour. Renvoie true si le streak a bougé.
      */
     fun auditStreak(): Boolean {
@@ -312,7 +416,6 @@ object Store {
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val cal = Calendar.getInstance()
         try {
-            // premier audit : on ne juge que la veille
             cal.time = fmt.parse(last ?: dateKey(-1))!!
         } catch (e: Exception) {
             cal.add(Calendar.DAY_OF_YEAR, -1)
@@ -324,31 +427,10 @@ object Store {
         while (true) {
             val key = fmt.format(cal.time)
             if (key >= today) break
-            if ((last == null || key > last) && !sp.getBoolean("valid-$key", false)) {
-                val blocks = Schedule.blocksOn(key)
-                val hasNn = blocks.any { it.nn }
-                if (!hasNn) {
-                    // Aucun bloc NN planifié dans la journée : streak remis à 0
-                    if (streak > 0) {
-                        streak = 0
-                        changed = true
-                    }
-                } else {
-                    // un jour passé peut contenir des ids ou d'anciens index : on accepte les deux
-                    val done = sp.getStringSet("checks-$key", emptySet())!!
-                        .mapNotNull { it.toLongOrNull() }.toSet()
-                    fun checked(i: Int, b: Block) = b.id in done || i.toLong() in done
-                    val allNnDone = blocks.withIndex().filter { it.value.nn }.all { (i, b) -> checked(i, b) }
-                    if (allNnDone) {
-                        sp.edit().putBoolean("valid-$key", true).apply()
-                        streak = streak + 1
-                        changed = true
-                    } else {
-                        if (streak > 0) {
-                            streak = 0
-                            changed = true
-                        }
-                    }
+            if (!sp.getBoolean("valid-$key", false)) {
+                if (streak > 0) {
+                    streak = 0
+                    changed = true
                 }
             }
             cal.add(Calendar.DAY_OF_YEAR, 1)
