@@ -23,6 +23,11 @@ create policy "chacun son état — mise à jour"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+-- Pas de politique DELETE directe : la suppression de l'état, des médias et du compte
+-- passe exclusivement par la RPC security definer `public.delete_own_account()`
+-- (cf. supabase/account-deletion.sql). Aucune clé `service_role` ne doit être exposée
+-- côté client (Web ou Android).
+
 create or replace function public.touch_updated_at()
 returns trigger language plpgsql as $$
 begin

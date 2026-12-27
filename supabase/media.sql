@@ -38,6 +38,10 @@ create policy "media — remplacement dans son dossier"
   using (
     bucket_id = 'media'
     and (storage.foldername(name))[1] = auth.uid()::text
+  )
+  with check (
+    bucket_id = 'media'
+    and (storage.foldername(name))[1] = auth.uid()::text
   );
 
 drop policy if exists "media — suppression dans son dossier" on storage.objects;
