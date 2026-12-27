@@ -20,7 +20,7 @@ android {
         applicationId = "fr.bellenguez.lifeos"
         minSdk = 26
         targetSdk = 34
-        versionCode = 26
+        versionCode = 27
         versionName = "4.10"
     }
 

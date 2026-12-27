@@ -220,11 +220,11 @@ object Supa {
             "/realtime/v1/websocket?apikey=$ANON&vsn=1.0.0"
         val req = Request.Builder().url(url).build()
         realtimeSocket = http.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, response: Response) {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
                 val topic = "realtime:public:user_state:${s.userId}"
                 // Le jeton est envoyé avant le join : Realtime applique alors les
                 // mêmes règles RLS que les appels REST de l'application.
-                ws.send(JSONObject()
+                webSocket.send(JSONObject()
                     .put("topic", topic).put("event", "access_token")
                     .put("payload", JSONObject().put("access_token", s.access)).put("ref", "0").toString())
                 val changes = JSONArray().put(JSONObject()
@@ -236,12 +236,12 @@ object Supa {
                     .put("postgres_changes", changes)
                     .put("private", false)
                     .put("access_token", s.access)
-                ws.send(JSONObject()
+                webSocket.send(JSONObject()
                     .put("topic", topic).put("event", "phx_join")
                     .put("payload", JSONObject().put("config", config)).put("ref", "1").toString())
             }
 
-            override fun onMessage(ws: WebSocket, text: String) {
+            override fun onMessage(webSocket: WebSocket, text: String) {
                 try {
                     if (JSONObject(text).optString("event") != "postgres_changes") return
                     syncExecutor.execute {
@@ -252,8 +252,8 @@ object Supa {
                 } catch (_: Exception) { }
             }
 
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) = reconnectRealtime(s)
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) = reconnectRealtime(s)
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = reconnectRealtime(s)
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = reconnectRealtime(s)
         })
     }
 

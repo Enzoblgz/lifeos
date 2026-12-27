@@ -146,14 +146,16 @@ object MediaSync {
                 var bucketChanged = false
                 val list = NoteStore.read(bucketKey)
                 list.forEach { note ->
-                    val att = note.optJSONArray("att") ?: return@forEach
-                    for (i in 0 until att.length()) {
-                        val a = att.optJSONObject(i) ?: continue
-                        if (a.optString("k").isNotBlank()) continue
-                        val u = a.optString("u")
-                        if (u.isBlank()) continue
-                        val k = push(ctx, u)
-                        if (k != null) { a.put("k", k); bucketChanged = true; sent++ } else failed++
+                    val att = note.optJSONArray("att")
+                    if (att != null) {
+                        for (i in 0 until att.length()) {
+                            val a = att.optJSONObject(i) ?: continue
+                            if (a.optString("k").isNotBlank()) continue
+                            val u = a.optString("u")
+                            if (u.isBlank()) continue
+                            val k = push(ctx, u)
+                            if (k != null) { a.put("k", k); bucketChanged = true; sent++ } else failed++
+                        }
                     }
                 }
                 if (bucketChanged) {
