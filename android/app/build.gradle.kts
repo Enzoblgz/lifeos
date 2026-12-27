@@ -18,10 +18,10 @@ android {
 
     defaultConfig {
         applicationId = "fr.bellenguez.lifeos"
-        minSdk = 26
+        minSdk = 21
         targetSdk = 34
-        versionCode = 25
-        versionName = "4.10"
+        versionCode = 26
+        versionName = "4.6"
     }
 
     signingConfigs {

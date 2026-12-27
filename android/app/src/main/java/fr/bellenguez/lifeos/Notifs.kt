@@ -146,7 +146,6 @@ class BootReceiver : BroadcastReceiver() {
             Store.init(ctx)
             Notifs.ensureChannel(ctx)
             Notifs.schedule(ctx)
-            SleepManager.rescheduleIfNeeded(ctx)
         }
     }
 }

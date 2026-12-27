@@ -627,94 +627,42 @@ private fun SmallGhost(text: String, modifier: Modifier = Modifier, onClick: () 
 /* ================= STREAK ================= */
 @Composable
 fun StreakScreen(refresh: Int, onChange: () -> Unit) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
     val checks = remember(refresh) { Store.checks() }
     val blocks = Schedule.today()
     val hasNn = blocks.any { it.nn }
     val nnOk = hasNn && blocks.filter { it.nn }.all { it.id in checks }
-    val isClosed = remember(refresh) { Store.isDayClosed() }
-    val cutoff = remember(refresh) { Store.sleepCutoff() }
+    val validated = remember(refresh) { Store.isValidated() }
 
     Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(30.dp))
+        Spacer(Modifier.height(40.dp))
         Text(
             "${Store.streak}", color = Bw.White,
-            fontSize = 90.sp, fontWeight = FontWeight.Black
+            fontSize = 100.sp, fontWeight = FontWeight.Black
         )
         Label("Jours complets consécutifs")
-
-        Spacer(Modifier.height(24.dp))
-
-        // Panneau de choix de l'heure limite de coucher (entre 22h et 23h)
-        Text(
-            "HEURE LIMITE SOMMEIL : $cutoff",
-            color = Bw.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf("22:00", "22:15", "22:30", "22:45", "23:00").forEach { timeOption ->
-                val selected = (timeOption == cutoff)
-                Text(
-                    timeOption,
-                    color = if (selected) Bw.Black else Bw.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .then(
-                            if (selected) Modifier.background(Bw.White)
-                            else Modifier.border(1.dp, Bw.G3)
-                        )
-                        .clickable {
-                            Store.setSleepCutoff(timeOption)
-                            onChange()
-                        }
-                        .padding(vertical = 8.dp)
-                )
-            }
-        }
-
-        Spacer(Modifier.height(28.dp))
-
-        // Bouton CLOSE THE DAY
+        Spacer(Modifier.height(30.dp))
         BwButton(
             when {
-                isClosed -> "Journée fermée · Sommeil"
+                validated -> "Journée validée"
                 !hasNn -> "Aucun NN planifié"
-                nnOk -> "CLOSE THE DAY"
+                nnOk -> "Valider la journée"
                 else -> "Blocs NN incomplets"
             },
-            enabled = (isClosed || nnOk) && hasNn
+            enabled = nnOk && !validated
         ) {
-            if (isClosed) {
-                ctx.startActivity(Intent(ctx, SleepActivity::class.java))
-            } else {
-                val onTime = Store.closeDay()
-                InstallGuard.disableTetheringAndNetwork(ctx)
-                SleepManager.scheduleUnlock(ctx)
-                if (onTime) {
-                    Flash.show("Journée fermée à l'heure ! Streak +1")
-                } else {
-                    Flash.show("Fermée après $cutoff : Streak remis à zéro")
-                }
-                onChange()
-                ctx.startActivity(Intent(ctx, SleepActivity::class.java))
-            }
+            Store.validateDay()
+            onChange()
         }
-
-        Spacer(Modifier.height(22.dp))
-
-        Column(Modifier.fillMaxWidth().border(1.dp, Bw.G2).padding(16.dp)) {
+        Spacer(Modifier.height(24.dp))
+        Column(Modifier.fillMaxWidth().border(1.dp, Bw.G2).padding(18.dp)) {
             Text(
-                "• CLOSE THE DAY : validable à tout moment dès que tous les blocs NN sont terminés.\n" +
-                    "• Heure limite : streak +1 si fermé avant $cutoff. Après $cutoff : streak à zéro.\n" +
-                    "• Sommeil immédiat : partage de connexion coupé, applications bloquées jusqu'à 05:00.\n" +
-                    "• Réveil préservé : l'alarme du matin sonne normalement.",
-                color = Bw.G5, fontSize = 12.sp, lineHeight = 20.sp
+                "JOUR COMPLET = au moins 1 bloc NN planifié et tous les NN cochés.\n" +
+                    "AUCUN NN PLANIFIÉ = streak remis à zéro à minuit.\n" +
+                    "JOUR RATÉ = streak à zéro.\n" +
+                    "Vérification automatique chaque matin : aucun NN planifié ou NN non cochés = streak à 0.\n" +
+                    "Reporter un bloc NN à demain = streak à 0 aussi.\n" +
+                    "Pas d'excuse. Pas de négociation.",
+                color = Bw.G5, fontSize = 13.sp, lineHeight = 23.sp
             )
         }
     }
