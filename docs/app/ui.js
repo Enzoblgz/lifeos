@@ -8,8 +8,10 @@
   const root = document.getElementById('root'), layer = document.getElementById('layer');
 
   let user = null, engine = null, status = 'syncing';
+  let channel = null, syncTimer = null, renderTimer = null, lastId = 0;
   let view = 'day', date = L.today(), box = 'notes', query = '';
   let editor = null; // note ouverte : {note, dirty, timer}
+  const nextId = () => (lastId = Math.max(Date.now(), lastId + 1));
 
   /* h('div.a.b', {onclick}, ...enfants) — tout texte passe par textContent, jamais innerHTML */
   function h(sel, props, ...kids) {
@@ -41,10 +43,10 @@
           btn('←', () => { date = L.addDays(date, -1); render(); }, '.link', { title: 'Jour précédent' }),
           btn('Aujourd’hui', () => { date = L.today(); render(); }, isToday ? '.link.on' : '.link'),
           btn('→', () => { date = L.addDays(date, 1); render(); }, '.link', { title: 'Jour suivant' }),
-          isToday && blocks.length ? label(`${blocks.filter(b => done.has(b.id)).length} / ${blocks.length}`) : null),
+          isToday && blocks.length ? label(`${blocks.filter(b => done.has(L.normId(b.id))).length} / ${blocks.length}`) : null),
         btn('+ Bloc (B)', () => blockForm(), '.btn')),
-      blocks.length ? blocks.map(b => h('div.block' + (done.has(b.id) ? '.done' : ''), {},
-        btn('', () => act({ type: 'check', date, id: b.id, done: !done.has(b.id) }), '.cb',
+      blocks.length ? blocks.map(b => h('div.block' + (done.has(L.normId(b.id)) ? '.done' : ''), {},
+        btn('', () => act({ type: 'check', date, id: L.normId(b.id), done: !done.has(L.normId(b.id)) }), '.cb',
           { disabled: !isToday, ariaLabel: 'Cocher ' + b.n }),
         h('span.time', {}, b.t || '—'),
         btn(b.n, () => blockForm(b), '.name'),
@@ -65,7 +67,7 @@
       btn(text, () => {
         const limit = L.cutoff(state()), late = new Date().toTimeString().slice(0, 5) > limit;
         const effet = late ? `Il est plus de ${limit} : clore maintenant remet la streak à 0.` : `Limite ${limit} : la streak avance d’un jour.`;
-        if (confirm(`Clore la journée ?\n\n${effet} Le téléphone passe en mode sommeil jusqu’à 5 h.`)) act({ type: 'closeDay' });
+        if (confirm(`Clore la journée ?\n\n${effet} Le téléphone passe en mode sommeil jusqu’à 5 h.`)) act({ type: 'closeDay', at: Date.now() });
       }, '.btn.solid', { disabled: st !== 'ready' }),
       h('label.row', {}, label('Limite'),
         h('input', { type: 'time', value: L.cutoff(s), style: 'width:auto', onchange: e => e.target.value && act({ type: 'cutoff', value: e.target.value }) })));
@@ -123,10 +125,10 @@
     function save(all) {
       const v = read();
       if (!v.n || !v.d) return f.n.focus();
-      if (!b) act({ type: 'addEvent', ev: { id: Date.now(), ...v } });
+      if (!b) act({ type: 'addEvent', ev: { id: nextId(), ...v } });
       else if (!recurring) act({ type: 'editEvent', id: b.id, patch: v });
       else if (all) act({ type: 'editEvent', id: b.id, patch: { ...v, d: b.d } });
-      else act({ type: 'editOccurrence', id: b.id, date: day, ev: { id: Date.now(), d: day, t: v.t, n: v.n, nn: v.nn, rec: 'none' } });
+      else act({ type: 'editOccurrence', id: b.id, date: day, ev: { id: nextId(), d: day, t: v.t, n: v.n, nn: v.nn, rec: 'none' } });
       done();
     }
     function remove(all) {
@@ -136,7 +138,7 @@
     }
     function postpone() {
       if (b.nn && !confirm(`Bloc non négociable : le reporter remet la streak à ZÉRO (${L.streakNow(state())} → 0). Continuer ?`)) return;
-      act({ type: 'postpone', id: b.id, date: day, newId: Date.now() });
+      act({ type: 'postpone', id: b.id, date: day, newId: nextId() });
       done();
     }
     sheet(
@@ -148,7 +150,7 @@
       h('div.row', {},
         recurring ? [btn('Ce jour seulement', () => save(false), '.btn.solid'), btn('Toute la série', () => save(true), '.btn')]
           : btn('Enregistrer', () => save(), '.btn.solid'),
-        b && date === L.today() && !L.checks(state(), day).has(b.id) ? btn('Reporter à demain', postpone, '.btn.quiet') : null),
+        b && date === L.today() && !L.checks(state(), day).has(L.normId(b.id)) ? btn('Reporter à demain', postpone, '.btn.quiet') : null),
       b ? h('div.row', {}, btn(recurring ? 'Supprimer ce jour' : 'Supprimer', () => remove(false), '.link'),
         recurring ? btn('Supprimer la série', () => remove(true), '.link') : null) : null
     );
@@ -163,7 +165,7 @@
       const q = query.trim().toLowerCase();
       const all = L.list(state(), box)
         .filter(n => !q || [n.title, n.body, ...(n.items || []).map(i => i.x)].join('\n').toLowerCase().includes(q))
-        .sort((a, b) => (b.pin - a.pin) || ((b.del || b.ts) - (a.del || a.ts)));
+        .sort((a, b) => ((b.pin ? 1 : 0) - (a.pin ? 1 : 0)) || ((b.del || b.ts || 0) - (a.del || a.ts || 0)));
       cards.replaceChildren(...(all.length ? all.map(n => btn([
         h('h3', {}, (n.pin ? '▪ ' : '') + (n.title || '')),
         h('p', {}, (n.items || []).length ? n.items.map(i => (i.c ? '■ ' : '□ ') + i.x).join('\n') : n.body || ''),
@@ -182,7 +184,7 @@
   }
 
   function openNote(n) {
-    const note = n ? JSON.parse(JSON.stringify(n)) : { id: Date.now(), title: '', body: '', items: [], att: [], pin: false };
+    const note = n ? JSON.parse(JSON.stringify(n)) : { id: nextId(), title: '', body: '', items: [], att: [], pin: false };
     editor = { note, dirty: false, isNew: !n };
     drawNote();
   }
@@ -190,16 +192,23 @@
     if (!editor || !editor.dirty) return;
     clearTimeout(editor.timer);
     const { id, title, body, items, pin } = editor.note;
-    if (editor.isNew && !title.trim() && !body.trim() && !items.some(i => i.x.trim())) return;
+    if (editor.isNew && !(title || '').trim() && !(body || '').trim() && !(items || []).some(i => (i.x || '').trim())) return;
     editor.dirty = false; editor.isNew = false;
-    act({ type: 'saveNote', note: { id, title, body, items: closing ? items.filter(i => i.x.trim()) : items, pin, ts: Date.now() } });
+    act({ type: 'saveNote', note: { id, title, body, items: closing ? (items || []).filter(i => (i.x || '').trim()) : (items || []), pin, ts: Date.now() } });
   }
   function touched() {
     editor.dirty = true;
     clearTimeout(editor.timer);
     editor.timer = setTimeout(() => flushNote(), 500);
   }
-  function move(type) { flushNote(true); const id = editor.note.id; editor = null; act({ type, id }); closeLayer(); }
+  function move(type) {
+    if (!editor) return;
+    flushNote(true);
+    const id = editor.note.id;
+    editor = null;
+    act({ type, id });
+    closeLayer();
+  }
 
   function drawNote() {
     const n = editor.note, found = L.findNote(state(), n.id), where = found ? found.k : 'notes';
@@ -214,7 +223,7 @@
       trashed ? null : btn('×', () => { n.items.splice(i, 1); touched(); drawNote(); }, '.link', { title: 'Retirer la ligne' })));
     function addItem(at) {
       n.items.splice(at, 0, { x: '', c: false }); touched(); drawNote();
-      layer.querySelectorAll('.item input[type=text]')[at].focus();
+      layer.querySelectorAll('.item input[type=text]')[at]?.focus();
     }
     const media = h('div.media');
     for (const a of n.att || []) {
@@ -273,10 +282,17 @@
       wide ? null : h('aside', {}, notesPanel(s, false))));
     if (keep) {
       const el = document.getElementById(keep.id);
-      if (el) { el.value = keep.v; el.focus(); if (keep.at != null) el.setSelectionRange(keep.at, keep.at); }
+      if (el) {
+        el.value = keep.v;
+        el.focus();
+        if (keep.at != null && typeof el.setSelectionRange === 'function') {
+          try { el.setSelectionRange(keep.at, keep.at); } catch (e) {}
+        }
+      }
     }
     // note ouverte, sans frappe en cours : reprendre ce qui vient du téléphone
-    if (editor && !editor.dirty && !editor.isNew && !layer.contains(document.activeElement)) {
+    const active = document.activeElement;
+    if (editor && !editor.dirty && !editor.isNew && (!active || !layer.contains(active))) {
       const f = L.findNote(s, editor.note.id);
       if (f && JSON.stringify(f.note) !== JSON.stringify(editor.note)) { editor.note = JSON.parse(JSON.stringify(f.note)); drawNote(); }
     }
@@ -284,7 +300,7 @@
 
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && layer.firstChild) return closeLayer();
-    if (!engine || layer.firstChild || e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+    if (!engine || layer.firstChild || e.metaKey || e.ctrlKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target?.tagName || '')) return;
     const k = e.key.toLowerCase();
     if (k === 'n') { e.preventDefault(); openNote(); }
     else if (k === 'b') { e.preventDefault(); blockForm(); }
@@ -319,17 +335,23 @@
     }
   };
 
+  function teardown() {
+    clearInterval(syncTimer); syncTimer = null;
+    clearInterval(renderTimer); renderTimer = null;
+    if (channel) { try { sb.removeChannel(channel); } catch (e) {} channel = null; }
+  }
   function start(u) {
     if (engine) return;
     user = u; store.set('lifeos_user', { id: u.id });
     const key = 'lifeos_v2_' + u.id;
     engine = L.createSync({ backend, load: () => store.get(key), save: v => store.set(key, v), onChange: render, onStatus: paintStatus });
     render(); engine.sync();
-    sb.channel('state').on('postgres_changes', { event: '*', schema: 'public', table: 'user_state', filter: `user_id=eq.${u.id}` }, () => engine.sync())
+    channel = sb.channel('user_state:' + u.id)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'user_state', filter: `user_id=eq.${u.id}` }, () => engine.sync())
       .subscribe(st => { if (st === 'SUBSCRIBED') engine.sync(); });
     // filet de sécurité si le temps réel décroche
-    setInterval(() => { if (!document.hidden) engine.sync(); }, 10000);
-    setInterval(() => { if (!document.hidden && !layer.firstChild && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) render(); }, 60000);
+    syncTimer = setInterval(() => { if (!document.hidden) engine.sync(); }, 10000);
+    renderTimer = setInterval(() => { if (!document.hidden && !layer.firstChild && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) render(); }, 60000);
     for (const ev of ['online', 'focus']) window.addEventListener(ev, () => engine.sync());
     document.addEventListener('visibilitychange', () => { if (document.hidden) flushNote(); else engine.sync(); });
   }
@@ -337,6 +359,7 @@
 
   async function logout() {
     if (engine.pending() && !confirm('Des modifications ne sont pas encore envoyées. Se déconnecter quand même ?')) return;
+    teardown();
     try { localStorage.removeItem('lifeos_user'); localStorage.removeItem('lifeos_v2_' + user.id); } catch (e) {}
     await sb.auth.signOut(); location.reload();
   }
@@ -345,6 +368,7 @@
     if (prompt('Pour confirmer, écris SUPPRIMER en majuscules.') !== 'SUPPRIMER') return;
     const { error } = await sb.rpc('delete_own_account');
     if (error) return alert('La suppression a échoué : ' + error.message);
+    teardown();
     try { localStorage.clear(); } catch (e) {}
     await sb.auth.signOut(); location.reload();
   }
