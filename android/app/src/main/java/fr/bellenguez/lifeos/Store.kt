@@ -16,11 +16,14 @@ import java.util.Locale
 object Store {
 
     private lateinit var sp: SharedPreferences
+    private val lock = Any()
 
     fun init(ctx: Context) {
-        if (!::sp.isInitialized) {
-            sp = ctx.applicationContext.getSharedPreferences("lifeos", Context.MODE_PRIVATE)
-            sp.registerOnSharedPreferenceChangeListener(stampListener)
+        synchronized(lock) {
+            if (!::sp.isInitialized) {
+                sp = ctx.applicationContext.getSharedPreferences("lifeos", Context.MODE_PRIVATE)
+                sp.registerOnSharedPreferenceChangeListener(stampListener)
+            }
         }
     }
 
@@ -36,17 +39,22 @@ object Store {
     /** Faux pendant une fusion : les clés importées gardent la date de leur auteur. */
     @Volatile private var stamping = true
 
-    private fun stamps(): JSONObject =
-        try { JSONObject(sp.getString(TS, "{}")!!) } catch (e: Exception) { JSONObject() }
+    private fun bumpStampLocked(key: String, now: Long = System.currentTimeMillis()) {
+        if (!stamping || key == TS || isLocalKey(key)) return
+        val s = try { JSONObject(sp.getString(TS, "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
+        val next = maxOf(now, s.optLong(key, 0L) + 1L)
+        s.put(key, next)
+        sp.edit().putString(TS, s.toString()).apply()
+    }
 
     private val stampListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (!stamping || key == null || key == TS || isLocalKey(key)) {
                 return@OnSharedPreferenceChangeListener
             }
-            sp.edit()
-                .putString(TS, stamps().put(key, System.currentTimeMillis()).toString())
-                .apply()
+            synchronized(lock) {
+                bumpStampLocked(key)
+            }
         }
 
     /** Clé de date locale, décalable : dateKey(1) = demain. */
@@ -65,8 +73,11 @@ object Store {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
     }
 
-    fun rawString(key: String): String? = sp.getString(key, null)
-    fun putRaw(key: String, value: String) = sp.edit().putString(key, value).apply()
+    fun rawString(key: String): String? = synchronized(lock) { sp.getString(key, null) }
+    fun putRaw(key: String, value: String) = synchronized(lock) {
+        sp.edit().putString(key, value).apply()
+        bumpStampLocked(key)
+    }
 
     // ----- Grille unifiée de l'accueil (local à l'appareil) -----
     // Blocs : [{"type":"app","pkg":"...","c":0,"r":0,"w":2,"h":1},
@@ -138,7 +149,7 @@ object Store {
         return list
     }
 
-    fun saveGrid(list: List<JSONObject>) {
+    fun saveGrid(list: List<JSONObject>) = synchronized(lock) {
         val arr = JSONArray()
         list.forEach { arr.put(it) }
         sp.edit().putString("wl_grid", arr.toString()).apply()
@@ -174,8 +185,8 @@ object Store {
     fun addEvent(
         date: String, time: String, name: String, nn: Boolean = false, rec: String = "none",
         ri: Int = 1, rd: String = ""
-    ) {
-        val arr = JSONArray(sp.getString("events", "[]"))
+    ) = synchronized(lock) {
+        val arr = try { JSONArray(sp.getString("events", "[]") ?: "[]") } catch (e: Exception) { JSONArray() }
         arr.put(
             JSONObject()
                 .put("id", System.currentTimeMillis())
@@ -205,7 +216,7 @@ object Store {
     fun updateEvent(
         id: Long, date: String, time: String, name: String, nn: Boolean, rec: String,
         ri: Int = 1, rd: String = ""
-    ) {
+    ) = synchronized(lock) {
         val out = JSONArray()
         events().forEach {
             if (it.optLong("id") == id) {
@@ -224,7 +235,7 @@ object Store {
      * « cet événement uniquement », façon Google Calendar). La série continue,
      * ce jour-là il ne se passe rien. Champ `exd` : liste de dates "yyyy-MM-dd".
      */
-    fun excludeOccurrence(id: Long, date: String) {
+    fun excludeOccurrence(id: Long, date: String) = synchronized(lock) {
         val out = JSONArray()
         events().forEach {
             if (it.optLong("id") == id) {
@@ -244,12 +255,12 @@ object Store {
      * événement unique (nouvel id) prend sa place avec les valeurs modifiées.
      * C'est le « Modifier cet événement uniquement » de Google Calendar.
      */
-    fun detachOccurrence(id: Long, date: String, time: String, name: String, nn: Boolean) {
+    fun detachOccurrence(id: Long, date: String, time: String, name: String, nn: Boolean) = synchronized(lock) {
         excludeOccurrence(id, date)
         addEvent(date, time, name, nn, "none")
     }
 
-    fun removeEvent(id: Long) {
+    fun removeEvent(id: Long) = synchronized(lock) {
         val out = JSONArray()
         events().forEach { if (it.optLong("id") != id) out.put(it) }
         putRaw("events", out.toString())
@@ -276,10 +287,12 @@ object Store {
         return migrated
     }
 
-    fun setCheck(id: Long, done: Boolean) {
+    fun setCheck(id: Long, done: Boolean) = synchronized(lock) {
+        val key = "checks-${dayKey()}"
         val s = checks().toMutableSet()
         if (done) s.add(id) else s.remove(id)
-        sp.edit().putStringSet("checks-${dayKey()}", s.map { it.toString() }.toSet()).apply()
+        sp.edit().putStringSet(key, s.map { it.toString() }.toSet()).apply()
+        bumpStampLocked(key)
     }
 
     fun isValidated(): Boolean = sp.getBoolean("valid-${dayKey()}", false)
@@ -379,13 +392,13 @@ object Store {
      * - Enregistre la fermeture pour verrouiller le téléphone jusqu'à demain 05:00.
      * Renvoie true si la journée a été fermée à l'heure (streak validée), false sinon.
      */
-    fun closeDay(): Boolean {
+    fun closeDay(nowMs: Long = System.currentTimeMillis()): Boolean {
         val blocks = Schedule.today()
         val hasNn = blocks.any { it.nn }
         val done = checks()
         if (!hasNn || blocks.filter { it.nn }.any { it.id !in done }) return false
 
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
         val curH = cal.get(Calendar.HOUR_OF_DAY)
         val curM = cal.get(Calendar.MINUTE)
 
@@ -396,20 +409,24 @@ object Store {
 
         val onTime = (curH < cutH) || (curH == cutH && curM <= cutM)
         val unlockTime = nextUnlockTimestamp()
-        clearMaintenance()
-
-        sp.edit()
-            .putString("closed_day_date", dayKey())
-            .putLong("closed_day_time", System.currentTimeMillis())
-            .putLong("sleep_unlock_time", unlockTime)
-            .putBoolean("valid-${dayKey()}", onTime)
-            .apply()
-
-        if (onTime) {
-            streak = streak + 1
-        } else {
-            // Clôture après l'heure limite : streak non validée (remise à zéro)
-            streak = 0
+        val today = dayKey()
+        synchronized(lock) {
+            clearMaintenance()
+            val nextStreak = if (onTime) streak + 1 else 0
+            sp.edit()
+                .putString("closed_day_date", today)
+                .putLong("closed_day_time", nowMs)
+                .putLong("sleep_unlock_time", unlockTime)
+                .putBoolean("valid-$today", onTime)
+                .putString("streak_audit", today)
+                .putInt("streak", nextStreak)
+                .apply()
+            bumpStampLocked("closed_day_date", nowMs)
+            bumpStampLocked("closed_day_time", nowMs)
+            bumpStampLocked("sleep_unlock_time", nowMs)
+            bumpStampLocked("valid-$today", nowMs)
+            bumpStampLocked("streak_audit", nowMs)
+            bumpStampLocked("streak", nowMs)
         }
         return onTime
     }
@@ -548,7 +565,7 @@ object Store {
     fun goalsDone(): IntArray {
         val raw = sp.getString("goals-${weekKey()}", null)
             ?: return IntArray(Schedule.goals.size)
-        return raw.split(",").map { it.toInt() }.toIntArray()
+        return raw.split(",").mapNotNull { it.trim().toIntOrNull() }.toIntArray()
     }
 
     fun bumpGoal(i: Int, delta: Int) {
@@ -558,22 +575,24 @@ object Store {
     }
 
     // ----- Pourquoi -----
-    fun whyItems(): List<JSONObject> {
-        val arr = JSONArray(sp.getString("why", "[]"))
-        return (0 until arr.length()).map { arr.getJSONObject(it) }
-    }
+    fun whyItems(): List<JSONObject> = try {
+        val arr = JSONArray(sp.getString("why", "[]") ?: "[]")
+        (0 until arr.length()).map { arr.getJSONObject(it) }
+    } catch (e: Exception) { emptyList() }
 
-    fun addWhy(obj: JSONObject) {
-        val arr = JSONArray(sp.getString("why", "[]"))
+    fun addWhy(obj: JSONObject) = synchronized(lock) {
+        val arr = try { JSONArray(sp.getString("why", "[]") ?: "[]") } catch (e: Exception) { JSONArray() }
         arr.put(obj)
         sp.edit().putString("why", arr.toString()).apply()
+        bumpStampLocked("why")
     }
 
-    fun removeWhy(index: Int) {
-        val arr = JSONArray(sp.getString("why", "[]"))
+    fun removeWhy(index: Int) = synchronized(lock) {
+        val arr = try { JSONArray(sp.getString("why", "[]") ?: "[]") } catch (e: Exception) { JSONArray() }
         val out = JSONArray()
         for (i in 0 until arr.length()) if (i != index) out.put(arr.getJSONObject(i))
         sp.edit().putString("why", out.toString()).apply()
+        bumpStampLocked("why")
     }
 
     // ----- Session Supabase (locale à l'appareil) -----
@@ -610,7 +629,7 @@ object Store {
     private fun isLocalKey(k: String) =
         k.startsWith("focus_") || k.startsWith("sess_") || k.startsWith("wl_") || k.startsWith("dev_")
 
-    fun exportState(): JSONObject {
+    fun exportState(): JSONObject = synchronized(lock) {
         val out = JSONObject()
         for ((k, v) in sp.all) {
             if (isLocalKey(k) || k == TS) continue
@@ -622,7 +641,21 @@ object Store {
                 is Set<*> -> out.put(k, JSONArray(v.map { it.toString() }))
             }
         }
-        return out.put(TS, stamps()) // les dates voyagent avec l'état
+        val ts = try { JSONObject(sp.getString(TS, "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
+        out.put(TS, ts) // les dates voyagent avec l'état
+    }
+
+    /** Vrai si au moins une clé locale synchronisable est plus récente que le distant. */
+    fun hasNewerLocalThan(remote: JSONObject): Boolean = synchronized(lock) {
+        val remoteTs = remote.optJSONObject(TS) ?: return false
+        val localTs = try { JSONObject(sp.getString(TS, "{}") ?: "{}") } catch (e: Exception) { return false }
+        val keys = localTs.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k == TS || isLocalKey(k)) continue
+            if (localTs.optLong(k, 0L) > remoteTs.optLong(k, 0L)) return true
+        }
+        false
     }
 
     /**
@@ -631,14 +664,22 @@ object Store {
      * restes locaux ne doivent pas concurrencer (ni battre) les données du compte
      * auquel on vient de se connecter.
      */
-    fun adoptState(data: JSONObject) {
+    fun adoptState(data: JSONObject) = synchronized(lock) {
         stamping = false
-        val ed = sp.edit()
-        sp.all.keys.filter { !isLocalKey(it) }.forEach { ed.remove(it) }
-        ed.commit()
-        stamping = true
+        try {
+            val ed = sp.edit()
+            sp.all.keys.filter { !isLocalKey(it) }.forEach { ed.remove(it) }
+            ed.commit()
+        } finally {
+            stamping = true
+        }
         importState(data)
     }
+
+    private fun isLongKey(k: String) =
+        k == "closed_day_time" || k == "sleep_unlock_time" || k == "maintenance_until"
+
+    private fun isIntKey(k: String) = k == "streak"
 
     /**
      * Fusionne l'état distant dans l'état local, CLÉ PAR CLÉ : une clé distante n'est
@@ -646,14 +687,13 @@ object Store {
      * en bloc, donc l'ordre des pushs n'a plus d'importance.
      * Renvoie true si quelque chose a changé localement.
      */
-    fun importState(data: JSONObject): Boolean {
+    fun importState(data: JSONObject): Boolean = synchronized(lock) {
         val remoteTs = data.optJSONObject(TS)
-        val localTs = stamps()
+        val localTs = try { JSONObject(sp.getString(TS, "{}") ?: "{}") } catch (e: Exception) { JSONObject() }
         // Blob écrit par un client d'avant l'horodatage : ses clés sont réputées fraîches
         // (il vient de les écrire), sinon elles ne pourraient jamais gagner.
         val legacy = remoteTs == null
         val now = System.currentTimeMillis()
-        val merged = localTs
         val ed = sp.edit()
         var changed = false
         for (k in data.keys()) {
@@ -662,19 +702,27 @@ object Store {
             val lt = localTs.optLong(k, 0L)
             if (rt <= lt && !legacy) continue // à égalité on garde le local
             when (val v = data.get(k)) {
-                is JSONArray -> ed.putStringSet(k, (0 until v.length()).map { v.getString(it) }.toSet())
+                is JSONArray -> ed.putStringSet(k, (0 until v.length()).mapNotNull { v.optString(it).takeIf { s -> s.isNotEmpty() } }.toSet())
                 is Boolean -> ed.putBoolean(k, v)
-                is Int -> ed.putInt(k, v)
-                is Long -> ed.putLong(k, v)
+                is Number -> when {
+                    isIntKey(k) -> ed.putInt(k, v.toInt())
+                    isLongKey(k) -> ed.putLong(k, v.toLong())
+                    v is Int -> ed.putInt(k, v)
+                    v is Long -> ed.putLong(k, v)
+                    else -> ed.putLong(k, v.toLong())
+                }
                 else -> ed.putString(k, v.toString())
             }
-            merged.put(k, maxOf(rt, lt))
+            localTs.put(k, maxOf(rt, lt))
             changed = true
         }
         if (!changed) return false
         stamping = false // les clés importées gardent la date de leur auteur
-        ed.putString(TS, merged.toString()).commit()
-        stamping = true
-        return true
+        try {
+            ed.putString(TS, localTs.toString()).commit()
+        } finally {
+            stamping = true
+        }
+        true
     }
 }

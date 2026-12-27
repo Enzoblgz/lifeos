@@ -11,6 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Client Supabase minimal (auth + user_state) en REST pur.
@@ -25,16 +26,26 @@ object Supa {
 
     data class Session(val access: String, val refresh: String, val userId: String)
 
-    private val http = OkHttpClient()
+    internal val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
     private val jsonType = "application/json".toMediaType()
 
     /* Realtime Supabase : le polling reste le filet de sécurité (réseau coupé,
        serveur en veille…), mais un changement poussé par un autre appareil est
        désormais importé dès que Supabase le publie. */
+    private val defaultOwner = Any()
     private val realtimeLock = Any()
     private val realtimeExecutor = Executors.newSingleThreadScheduledExecutor()
+    private val syncExecutor = Executors.newSingleThreadExecutor()
+    private val pushInFlight = AtomicBoolean(false)
+    private val pushPending = AtomicBoolean(false)
+    private val pullInFlight = AtomicBoolean(false)
     private var realtimeSocket: WebSocket? = null
     private var realtimeUserId: String? = null
+    private var realtimeOwner: Any? = null
     private var realtimeOnChange: (() -> Unit)? = null
     private var realtimeWanted = false
 
@@ -102,12 +113,12 @@ object Supa {
                 .header("Authorization", "Bearer ${session.access}")
         ).build()
 
-    fun pullState(session: Session): JSONObject? {
+    fun pullState(session: Session, retried: Boolean = false): JSONObject? {
         val req = stateReq(session) {
             it.url("$URL/rest/v1/user_state?user_id=eq.${session.userId}&select=data")
         }
         http.newCall(req).execute().use { r ->
-            if (r.code == 401) return pullState(refreshAndSave(session))
+            if (r.code == 401 && !retried) return pullState(refreshAndSave(session), true)
             if (!r.isSuccessful) return null
             val arr = JSONArray(r.body?.string() ?: "[]")
             return if (arr.length() > 0) arr.getJSONObject(0).getJSONObject("data") else null
@@ -117,7 +128,7 @@ object Supa {
     /** Horodatage distant de la dernière version connue (poussée ou tirée par cet appareil). */
     @Volatile var lastRemoteStamp: String? = null
 
-    fun pushState(session: Session, data: JSONObject): Boolean {
+    fun pushState(session: Session, data: JSONObject, retried: Boolean = false): Boolean {
         val body = JSONArray().put(
             JSONObject().put("user_id", session.userId).put("data", data)
         )
@@ -127,7 +138,7 @@ object Supa {
                 .post(body.toString().toRequestBody(jsonType))
         }
         http.newCall(req).execute().use { r ->
-            if (r.code == 401) return pushState(refreshAndSave(session), data)
+            if (r.code == 401 && !retried) return pushState(refreshAndSave(session), data, true)
             if (r.isSuccessful) {
                 try {
                     val arr = JSONArray(r.body?.string() ?: "[]")
@@ -143,6 +154,7 @@ object Supa {
     fun pollAndPull(): Boolean {
         if (!configured()) return false
         val s = Store.session() ?: return false
+        if (!pullInFlight.compareAndSet(false, true)) return false
         return try {
             val req = stateReq(s) {
                 it.url("$URL/rest/v1/user_state?user_id=eq.${s.userId}&select=updated_at")
@@ -156,27 +168,31 @@ object Supa {
             }
             if (stamp == lastRemoteStamp) return false
             pullState(Store.session() ?: return false)?.let { remote ->
+                val needsHeal = Store.hasNewerLocalThan(remote)
                 val changed = Store.importState(remote)
                 lastRemoteStamp = stamp
-                // La fusion peut avoir gardé des clés locales plus récentes que le distant :
+                // La fusion a gardé des clés locales plus récentes que le distant :
                 // on repousse le résultat pour que l'autre appareil converge lui aussi.
-                if (changed) Store.session()?.let { s ->
-                    try { pushState(s, Store.exportState()) } catch (_: Exception) {}
-                }
+                if (needsHeal) tryPushAsync()
                 changed
             } ?: false
-        } catch (_: Exception) { false }
+        } catch (_: Exception) {
+            false
+        } finally {
+            pullInFlight.set(false)
+        }
     }
 
     /**
      * Écoute les changements de `user_state` du compte connecté. La callback est
      * appelée seulement si la fusion a réellement importé une donnée distante.
-     * À appeler pendant qu'une interface LifeOS est visible, puis arrêter à sa
-     * destruction : pas de socket persistant inutile en arrière-plan.
+     * Le paramètre `owner` évite qu'un `onDispose` d'une ancienne activité (rotation)
+     * ne ferme le socket déjà repris par la nouvelle instance.
      */
-    fun startRealtime(onChange: () -> Unit) {
+    fun startRealtime(owner: Any = defaultOwner, onChange: () -> Unit) {
         val s = Store.session() ?: return
         synchronized(realtimeLock) {
+            realtimeOwner = owner
             realtimeOnChange = onChange
             realtimeWanted = true
             if (realtimeSocket != null && realtimeUserId == s.userId) return
@@ -186,11 +202,13 @@ object Supa {
         }
     }
 
-    fun stopRealtime() {
+    fun stopRealtime(owner: Any = defaultOwner) {
         synchronized(realtimeLock) {
+            if (realtimeOwner != null && realtimeOwner !== owner) return
             realtimeWanted = false
             realtimeOnChange = null
             realtimeUserId = null
+            realtimeOwner = null
             realtimeSocket?.close(1000, "interface fermée")
             realtimeSocket = null
         }
@@ -203,7 +221,7 @@ object Supa {
         val req = Request.Builder().url(url).build()
         realtimeSocket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
-                val topic = "realtime:public:user_state"
+                val topic = "realtime:public:user_state:${s.userId}"
                 // Le jeton est envoyé avant le join : Realtime applique alors les
                 // mêmes règles RLS que les appels REST de l'application.
                 ws.send(JSONObject()
@@ -226,11 +244,11 @@ object Supa {
             override fun onMessage(ws: WebSocket, text: String) {
                 try {
                     if (JSONObject(text).optString("event") != "postgres_changes") return
-                    Thread {
+                    syncExecutor.execute {
                         if (pollAndPull()) {
                             synchronized(realtimeLock) { realtimeOnChange }?.invoke()
                         }
-                    }.start()
+                    }
                 } catch (_: Exception) { }
             }
 
@@ -259,11 +277,32 @@ object Supa {
 
     // ---------- HELPERS SYNC ----------
 
-    /** Pousse l'état local. Silencieux en cas d'échec (hors-ligne, etc.). */
+    /** Pousse l'état local en sérialisant les envois concurrents (coalesce si plusieurs appels). */
     fun tryPush() {
         if (!configured()) return
-        val s = Store.session() ?: return
-        try { pushState(s, Store.exportState()) } catch (_: Exception) {}
+        if (!pushInFlight.compareAndSet(false, true)) {
+            pushPending.set(true)
+            return
+        }
+        try {
+            do {
+                pushPending.set(false)
+                val s = Store.session() ?: return
+                try { pushState(s, Store.exportState()) } catch (_: Exception) {}
+            } while (pushPending.get())
+        } finally {
+            pushInFlight.set(false)
+        }
+    }
+
+    /** Déclenche un push asynchrone sans empiler de threads. */
+    fun tryPushAsync() {
+        if (!configured() || Store.session() == null) return
+        if (pushInFlight.get()) {
+            pushPending.set(true)
+            return
+        }
+        syncExecutor.execute { tryPush() }
     }
 
     /** Tire l'état distant et le FUSIONNE (clé par clé). true si quelque chose a changé. */
@@ -302,7 +341,7 @@ fun deleteOwnAccount(): Boolean {
             .header("Content-Type", "application/json")
             .post("{}".toRequestBody("application/json".toMediaType()))
             .build()
-        okhttp3.OkHttpClient().newCall(req).execute().use { it.isSuccessful }
+        Supa.http.newCall(req).execute().use { it.isSuccessful }
     } catch (e: Exception) {
         android.util.Log.w("LifeOS", "deleteOwnAccount", e); false
     }

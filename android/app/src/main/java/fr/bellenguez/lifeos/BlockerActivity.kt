@@ -262,7 +262,7 @@ private fun BlockerScreen(onCertified: () -> Unit) {
                 Spacer(Modifier.height(20.dp))
                 BwButton("Certifier et déverrouiller", enabled = oathMatches(input)) {
                     Store.setCheck(block.id, true)
-                    Thread { Supa.tryPush() }.start()
+                    Supa.tryPushAsync()
                     onCertified()
                 }
                 Spacer(Modifier.height(14.dp))

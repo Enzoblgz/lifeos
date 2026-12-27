@@ -1,8 +1,6 @@
 package fr.bellenguez.lifeos
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.provider.CalendarContract
 import android.util.Log
 import org.json.JSONArray
@@ -33,8 +31,7 @@ object CalPublish {
                 val prev = Store.rawString(KEY)
                 if (next == prev || (prev == null && next == "[]")) return@Thread
                 Store.putRaw(KEY, next)
-                // L'horodatage de la clé est posé sur le thread principal : pousser après lui.
-                Handler(Looper.getMainLooper()).post { Thread { Supa.tryPush() }.start() }
+                Supa.tryPushAsync()
             } catch (e: Exception) {
                 Log.w("LifeOS", "CalPublish", e)
             }

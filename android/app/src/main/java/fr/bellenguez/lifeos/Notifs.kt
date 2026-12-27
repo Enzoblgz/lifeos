@@ -36,6 +36,7 @@ object Notifs {
     }
 
     fun ensureChannel(ctx: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Rappels de bloc", NotificationManager.IMPORTANCE_HIGH).apply {
@@ -146,6 +147,7 @@ class BootReceiver : BroadcastReceiver() {
             Store.init(ctx)
             Notifs.ensureChannel(ctx)
             Notifs.schedule(ctx)
+            SleepManager.rescheduleIfNeeded(ctx)
         }
     }
 }

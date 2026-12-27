@@ -131,19 +131,22 @@ class LauncherActivity : ComponentActivity() {
         NoteStore.sweepOrphanMedia(this) // médias des notes détruites depuis le web
         widgetHost = android.appwidget.AppWidgetHost(this, HOST_ID)
         awm = android.appwidget.AppWidgetManager.getInstance(this)
-        registerReceiver(
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
             pkgReceiver,
             android.content.IntentFilter().apply {
                 addAction(Intent.ACTION_PACKAGE_ADDED)
                 addAction(Intent.ACTION_PACKAGE_REMOVED)
                 addAction(Intent.ACTION_PACKAGE_CHANGED)
                 addDataScheme("package")
-            }
+            },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
         )
         Store.migrateCalendarKey()       // `cal_sync` (synchronisée à tort) → `wl_calendars`
         // Les pièces jointes d'avant la v4.1 n'ont pas de clé distante : on les téléverse
         // en tâche de fond, une fois, sans rien demander. Silencieux si hors ligne.
-        Thread { runCatching { MediaSync.pushPending(this) } }.start()
+        val appCtx = applicationContext
+        Thread { runCatching { MediaSync.pushPending(appCtx) } }.start()
         // migration : l'app Anki épinglée est remplacée par un vrai widget
         if (Store.rawString("anki_widget_migration") == null) {
             Store.removePinnedApp("com.ichi2.anki")
@@ -625,12 +628,13 @@ private fun LauncherScreen() {
             if (Store.auditStreak()) dataVersion++
         }
     }
-    DisposableEffect(Unit) {
-        Supa.startRealtime {
+    val realtimeOwner = remember { Any() }
+    DisposableEffect(realtimeOwner) {
+        Supa.startRealtime(realtimeOwner) {
             dataVersion++
             Notifs.schedule(ctx)
         }
-        onDispose { Supa.stopRealtime() }
+        onDispose { Supa.stopRealtime(realtimeOwner) }
     }
     // sync : rapatrie les changements faits sur l'ordi (< 5 s)
     LaunchedEffect(Unit) {
@@ -642,7 +646,7 @@ private fun LauncherScreen() {
     }
 
     // le planning a changé (édition locale ou sync) → replanifier les rappels
-    fun pushAsync() { Thread { Supa.tryPush() }.start(); Notifs.schedule(ctx) }
+    fun pushAsync() { Supa.tryPushAsync(); Notifs.schedule(ctx) }
 
     fun launch(pkg: String) {
         pm.getLaunchIntentForPackage(pkg)?.let { ctx.startActivity(it) }

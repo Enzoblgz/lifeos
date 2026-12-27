@@ -9,6 +9,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * MÉDIAS DES NOTES — le chaînon qui manquait entre le téléphone et le PC.
@@ -35,8 +37,13 @@ object MediaSync {
     /** Au-delà, on n'envoie pas : le média reste lisible sur le téléphone, pas sur le web.
      *  Sans ce garde-fou, une seule vidéo non compressée peut vider le quota de stockage. */
     private const val MAX_UPLOAD = 25 * 1024 * 1024
-    private val http = OkHttpClient()
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
     private val octet = "application/octet-stream".toMediaType()
+    private val pushing = AtomicBoolean(false)
 
     /** Dossier des médias rapatriés depuis le bucket (distinct des originaux locaux). */
     private fun cacheDir(ctx: Context) = File(ctx.filesDir, "media-cache").apply { mkdirs() }
@@ -130,29 +137,38 @@ object MediaSync {
      */
     fun pushPending(ctx: Context) {
         if (Store.session() == null) return
-        var changed = false
-        var sent = 0
-        var failed = 0
-        listOf("notes", "notes_arch").forEach { bucketKey ->
-            val list = NoteStore.read(bucketKey)
-            list.forEach { note ->
-                val att = note.optJSONArray("att") ?: return@forEach
-                for (i in 0 until att.length()) {
-                    val a = att.optJSONObject(i) ?: continue
-                    if (a.optString("k").isNotBlank()) continue
-                    val u = a.optString("u")
-                    if (u.isBlank()) continue
-                    val k = push(ctx, u)
-                    if (k != null) { a.put("k", k); changed = true; sent++ } else failed++
+        if (!pushing.compareAndSet(false, true)) return
+        try {
+            var anyChanged = false
+            var sent = 0
+            var failed = 0
+            listOf("notes", "notes_arch").forEach { bucketKey ->
+                var bucketChanged = false
+                val list = NoteStore.read(bucketKey)
+                list.forEach { note ->
+                    val att = note.optJSONArray("att") ?: return@forEach
+                    for (i in 0 until att.length()) {
+                        val a = att.optJSONObject(i) ?: continue
+                        if (a.optString("k").isNotBlank()) continue
+                        val u = a.optString("u")
+                        if (u.isBlank()) continue
+                        val k = push(ctx, u)
+                        if (k != null) { a.put("k", k); bucketChanged = true; sent++ } else failed++
+                    }
+                }
+                if (bucketChanged) {
+                    NoteStore.write(bucketKey, list)
+                    anyChanged = true
                 }
             }
-            if (changed) NoteStore.write(bucketKey, list)
-        }
-        if (changed) Supa.tryPush()
-        // Trace volontairement gardée : sans elle, un bucket mal configuré échoue en
-        // silence et on croit la synchro faite. `adb logcat -s LifeOS` suffit à trancher.
-        if (sent > 0 || failed > 0) {
-            android.util.Log.i("LifeOS", "MediaSync: $sent média(s) téléversé(s), $failed échec(s)")
+            if (anyChanged) Supa.tryPush()
+            // Trace volontairement gardée : sans elle, un bucket mal configuré échoue en
+            // silence et on croit la synchro faite. `adb logcat -s LifeOS` suffit à trancher.
+            if (sent > 0 || failed > 0) {
+                android.util.Log.i("LifeOS", "MediaSync: $sent média(s) téléversé(s), $failed échec(s)")
+            }
+        } finally {
+            pushing.set(false)
         }
     }
 
