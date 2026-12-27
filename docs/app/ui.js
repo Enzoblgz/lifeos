@@ -9,7 +9,7 @@
 
   let user = null, engine = null, status = 'syncing';
   let channel = null, syncTimer = null, renderTimer = null, lastId = 0;
-  let view = 'day', date = L.today(), box = 'notes', query = '';
+  let view = 'day', date = L.today(), box = 'notes', query = '', hideDone = false;
   let editor = null; // note ouverte : {note, dirty, timer}
   const nextId = () => (lastId = Math.max(Date.now(), lastId + 1));
 
@@ -31,8 +31,25 @@
   const fmt = (k, o) => L.dateOf(k).toLocaleDateString('fr-FR', o || { weekday: 'long', day: 'numeric', month: 'long' });
 
   /* ---------- Jour ---------- */
+  function upcomingList(s) {
+    const t = L.today();
+    const items = L.list(s, 'events')
+      .filter(e => (e.rec || 'none') === 'none' && e.d > t)
+      .sort((a, b) => a.d.localeCompare(b.d) || (a.t ? L.range(a.t)[0] : 1e9) - (b.t ? L.range(b.t)[0] : 1e9))
+      .slice(0, 3);
+    if (!items.length) return null;
+    return h('div.agenda', {}, label('À venir'), items.map(e =>
+      h('button.ext.ext-btn', { type: 'button', onclick: () => { date = e.d; render(); } },
+        h('span.time', {}, fmt(e.d, { weekday: 'short', day: 'numeric', month: 'short' })),
+        h('span', {}, (e.t ? e.t + ' · ' : '') + e.n),
+        e.nn ? h('span.tag', {}, 'NN') : h('span.cal', {}, ''))));
+  }
+
   function dayView(s) {
     const isToday = date === L.today(), blocks = L.blocksOn(s, date), done = L.checks(s, date);
+    const doneCount = blocks.filter(b => done.has(L.normId(b.id))).length;
+    const pct = blocks.length ? Math.round((doneCount / blocks.length) * 100) : 0;
+    const shown = hideDone && isToday ? blocks.filter(b => !done.has(L.normId(b.id))) : blocks;
     const now = new Date(), cur = L.current(blocks, now.getHours() * 60 + now.getMinutes());
     const title = !isToday ? fmt(date) : !blocks.length ? 'Journée vide.' : cur.i < 0 ? 'Repos.' : blocks[cur.i].n;
     const kicker = !isToday ? 'Planning' : cur.mode === 'now' && cur.i >= 0 ? 'Maintenant' : cur.mode === 'next' ? 'Prochain bloc' : fmt(date);
@@ -43,15 +60,22 @@
           btn('←', () => { date = L.addDays(date, -1); render(); }, '.link', { title: 'Jour précédent' }),
           btn('Aujourd’hui', () => { date = L.today(); render(); }, isToday ? '.link.on' : '.link'),
           btn('→', () => { date = L.addDays(date, 1); render(); }, '.link', { title: 'Jour suivant' }),
-          isToday && blocks.length ? label(`${blocks.filter(b => done.has(L.normId(b.id))).length} / ${blocks.length}`) : null),
+          isToday && blocks.length ? label(`${doneCount} / ${blocks.length} · ${pct}%`) : null,
+          isToday && doneCount > 0 ? btn(hideDone ? `Voir faits (${doneCount})` : 'Masquer faits', () => { hideDone = !hideDone; render(); }, '.link') : null),
         btn('+ Bloc (B)', () => blockForm(), '.btn')),
-      blocks.length ? blocks.map(b => h('div.block' + (done.has(L.normId(b.id)) ? '.done' : ''), {},
-        btn('', () => act({ type: 'check', date, id: L.normId(b.id), done: !done.has(L.normId(b.id)) }), '.cb',
-          { disabled: !isToday, ariaLabel: 'Cocher ' + b.n }),
-        h('span.time', {}, b.t || '—'),
-        btn(b.n, () => blockForm(b), '.name'),
-        b.nn ? h('span.tag', {}, 'NN') : h('span'))) : h('div.empty', {}, 'Aucun bloc ce jour-là.'),
+      isToday && blocks.length ? h('div.progress', {}, h('div.progress-bar', { style: `width:${pct}%` })) : null,
+      blocks.length ? (shown.length ? shown.map(b => {
+        const isDone = done.has(L.normId(b.id));
+        return h('div.block' + (isDone ? '.done' : ''), {},
+          btn(isDone ? '✕' : '', () => act({ type: 'check', date, id: L.normId(b.id), done: !isDone }), '.cb',
+            { disabled: !isToday, ariaLabel: 'Cocher ' + b.n }),
+          h('span.time', {}, b.t || '—'),
+          btn(b.n, () => blockForm(b), '.name'),
+          b.nn ? h('span.tag', {}, 'NN') : h('span'));
+      }) : btn('Tous les blocs du jour sont cochés — afficher', () => { hideDone = false; render(); }, '.empty.empty-btn'))
+        : h('div.empty', {}, 'Aucun bloc ce jour-là.'),
       isToday ? closeButton(s) : null,
+      isToday ? upcomingList(s) : null,
       agendaList(s, date)
     ];
   }
@@ -61,16 +85,23 @@
       h('span.time', {}, e.t || 'Journée'), h('span', {}, e.n), h('span.cal', {}, e.cal)))) : null;
   }
   function closeButton(s) {
-    const st = L.dayStatus(s);
-    const text = { validated: 'Journée validée', late: 'Clôturée trop tard', nonn: 'Aucun NN planifié', incomplete: 'Blocs NN incomplets', ready: 'Clore la journée' }[st];
-    return h('div.close.row', {},
-      btn(text, () => {
-        const limit = L.cutoff(state()), late = new Date().toTimeString().slice(0, 5) > limit;
-        const effet = late ? `Il est plus de ${limit} : clore maintenant remet la streak à 0.` : `Limite ${limit} : la streak avance d’un jour.`;
-        if (confirm(`Clore la journée ?\n\n${effet} Le téléphone passe en mode sommeil jusqu’à 5 h.`)) act({ type: 'closeDay', at: Date.now() });
-      }, '.btn.solid', { disabled: st !== 'ready' }),
-      h('label.row', {}, label('Limite'),
-        h('input', { type: 'time', value: L.cutoff(s), style: 'width:auto', onchange: e => e.target.value && act({ type: 'cutoff', value: e.target.value }) })));
+    const st = L.dayStatus(s), limit = L.cutoff(s);
+    const text = { validated: 'Journée validée · Sommeil', late: 'Clôturée trop tard', nonn: 'Aucun NN planifié', incomplete: 'Blocs NN incomplets', ready: 'Close the day' }[st];
+    const presets = ['22:00', '22:15', '22:30', '22:45', '23:00'];
+    return h('div.close', {},
+      h('div.row', { style: 'justify-content:space-between' },
+        btn(text, () => {
+          const late = new Date().toTimeString().slice(0, 5) > L.cutoff(state());
+          const effet = late ? `Il est plus de ${limit} : clore maintenant remet la streak à 0.` : `Limite ${limit} : la streak avance d’un jour.`;
+          if (confirm(`Clore la journée ?\n\n${effet} Le téléphone passe en mode sommeil jusqu’à 5 h.`)) act({ type: 'closeDay', at: Date.now() });
+        }, '.btn.solid', { disabled: st !== 'ready' }),
+        h('span.status-pill' + (st === 'validated' ? '.ok' : st === 'ready' ? '.ready' : ''), {},
+          st === 'validated' ? '● Validée' : st === 'late' ? '○ Hors délai' : st === 'ready' ? '● Prête' : '○ En cours')),
+      h('div.row.cutoff-row', {},
+        label('Limite sommeil'),
+        h('div.row.cutoff-chips', {},
+          presets.map(p => btn(p, () => act({ type: 'cutoff', value: p }), limit === p ? '.chip-btn.on' : '.chip-btn')),
+          h('input', { type: 'time', value: limit, className: 'cutoff-input', onchange: e => e.target.value && act({ type: 'cutoff', value: e.target.value }) }))));
   }
 
   /* ---------- Semaine ---------- */
@@ -84,9 +115,15 @@
         btn('Suivante →', () => { date = L.addDays(date, 7); render(); }, '.link'))),
       h('div.week', {}, [0, 1, 2, 3, 4, 5, 6].map(i => {
         const k = L.addDays(start, i);
-        return btn([label(fmt(k, { weekday: 'short', day: 'numeric' })),
-          ...L.blocksOn(s, k).map(b => h('div.chip' + (b.nn ? '.nn' : ''), {}, h('span', {}, b.t || ''), b.n)),
-          ...L.agenda(s, k).map(e => h('div.chip.ext-chip', {}, h('span', {}, e.t || 'Journée'), e.n))].reduce((f, n) => (f.append(n), f), document.createDocumentFragment()),
+        const dayBlocks = L.blocksOn(s, k);
+        const dayDone = L.checks(s, k);
+        const dayDoneCount = dayBlocks.filter(b => dayDone.has(L.normId(b.id))).length;
+        return btn([
+          h('div.day-head', {},
+            label(fmt(k, { weekday: 'short', day: 'numeric' })),
+            dayBlocks.length ? h('span.day-count', {}, `${dayDoneCount}/${dayBlocks.length}`) : null),
+          ...dayBlocks.map(b => h('div.chip' + (b.nn ? '.nn' : '') + (dayDone.has(L.normId(b.id)) ? '.done' : ''), {}, h('span', {}, b.t || ''), b.n)),
+          ...L.agenda(s, k).map(e => h('div.chip.ext-chip', {}, h('span', {}, e.t || 'Journée'), e.n))].reduce((f, n) => (n && f.append(n), f), document.createDocumentFragment()),
           () => { date = k; view = 'day'; render(); }, k === L.today() ? '.day.today' : '.day');
       }))
     ];
@@ -166,11 +203,17 @@
       const all = L.list(state(), box)
         .filter(n => !q || [n.title, n.body, ...(n.items || []).map(i => i.x)].join('\n').toLowerCase().includes(q))
         .sort((a, b) => ((b.pin ? 1 : 0) - (a.pin ? 1 : 0)) || ((b.del || b.ts || 0) - (a.del || a.ts || 0)));
-      cards.replaceChildren(...(all.length ? all.map(n => btn([
-        h('h3', {}, (n.pin ? '▪ ' : '') + (n.title || '')),
-        h('p', {}, (n.items || []).length ? n.items.map(i => (i.c ? '■ ' : '□ ') + i.x).join('\n') : n.body || ''),
-        (n.att || []).length ? label(n.att.length + ' pièce(s) jointe(s)') : ''
-      ].reduce((f, x) => (f.append(x), f), document.createDocumentFragment()), () => openNote(n), '.card')) : [h('div.empty', {}, q ? 'Rien trouvé.' : 'Vide.')]));
+      cards.replaceChildren(...(all.length ? all.map(n => {
+        const its = n.items || [];
+        const checked = its.filter(i => i.c).length;
+        return btn([
+          h('div.card-head', {},
+            h('h3', {}, (n.pin ? '▪ ' : '') + (n.title || '(Sans titre)')),
+            its.length ? h('span.day-count', {}, `${checked}/${its.length}`) : null),
+          h('p', {}, its.length ? its.map(i => (i.c ? '■ ' : '□ ') + i.x).join('\n') : n.body || ''),
+          (n.att || []).length ? label(n.att.length + ' pièce(s) jointe(s)') : ''
+        ].reduce((f, x) => (x && f.append(x), f), document.createDocumentFragment()), () => openNote(n), '.card');
+      }) : [h('div.empty', {}, q ? 'Rien trouvé.' : 'Vide.')]));
     }
     fill();
     return [
@@ -306,6 +349,7 @@
     else if (k === 'b') { e.preventDefault(); blockForm(); }
     else if (k === 'j') { view = 'day'; render(); }
     else if (k === 's') { view = 'week'; render(); }
+    else if (k === '/') { e.preventDefault(); document.getElementById('q')?.focus(); }
   });
 
   /* ---------- Compte ---------- */

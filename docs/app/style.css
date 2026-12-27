@@ -160,10 +160,35 @@ h1 {
   border-radius: var(--radius);
 }
 .block:hover { border-color: var(--l2); }
-.cb { width: 18px; height: 18px; border: 1.5px solid var(--m); border-radius: 4px; }
+.cb {
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--m);
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--k);
+}
 .cb:disabled { border-color: var(--l); cursor: default; }
 .block.done { opacity: .55; }
 .block.done .cb { background: var(--w); border-color: var(--w); }
+.progress {
+  height: 3px;
+  background: var(--l);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+.progress-bar {
+  height: 100%;
+  background: var(--w);
+  transition: width .25s ease;
+}
+.empty-btn { display: block; width: 100%; text-align: left; }
+.empty-btn:hover { color: var(--w); }
 .time { color: var(--m2); font-variant-numeric: tabular-nums; font-size: 12px; }
 .name { text-align: left; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; overflow-wrap: anywhere; }
 .block.done .name { color: var(--m); text-decoration: line-through; }
@@ -176,7 +201,37 @@ h1 {
   padding: 2px 6px;
 }
 .empty { color: var(--m); padding: 24px 0; }
-.close { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--l); }
+.close { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--l); display: flex; flex-direction: column; gap: 14px; }
+.status-pill {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: var(--m);
+  border: 1px solid var(--l2);
+  border-radius: 999px;
+  padding: 5px 10px;
+}
+.status-pill.ok, .status-pill.ready { color: var(--w); border-color: var(--w); }
+.cutoff-row { justify-content: space-between; gap: 10px; }
+.cutoff-chips { gap: 6px; }
+.chip-btn {
+  border: 1px solid var(--l2);
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--m2);
+}
+.chip-btn:hover { border-color: var(--w); color: var(--w); }
+.chip-btn.on { background: var(--w); color: var(--k); border-color: var(--w); }
+.cutoff-input { width: auto; padding: 4px 6px; font-size: 12px; border: 1px solid var(--l2); border-radius: 6px; }
+.day-head, .card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.day-count { font-size: 10px; font-weight: 700; color: var(--m); font-variant-numeric: tabular-nums; }
+.chip.done { opacity: .5; text-decoration: line-through; }
+.ext-btn { width: 100%; text-align: left; }
+.ext-btn:hover { background: var(--surface); }
 
 /* Calendrier Semaine (Ordi + Mobile) */
 .week {
