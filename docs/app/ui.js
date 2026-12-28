@@ -143,11 +143,25 @@
     fTitle.focus();
   }
 
-  function openNoteSheet(existing) {
-    const note = existing ? JSON.parse(JSON.stringify(existing)) : { id: nextId(), title: '', body: '', items: [], pin: false };
+    function openNoteSheet(existing) {
+    const note = existing
+      ? JSON.parse(JSON.stringify(existing))
+      : { id: nextId(), title: '', body: '', items: [], pin: false, state: 'active' };
+    const box = existing?.state || notesBox || 'notes';
     editor = { note, dirty: false, isNew: !existing };
-    const title = h('input', { value: note.title || '', placeholder: 'Titre', oninput: e => { note.title = e.target.value; editor.dirty = true; } });
-    const body = h('textarea', { rows: 10, value: note.body || '', placeholder: 'Contenu…', oninput: e => { note.body = e.target.value; editor.dirty = true; } });
+
+    const title = h('input', {
+      value: note.title || '',
+      placeholder: 'Titre',
+      oninput: e => { note.title = e.target.value; editor.dirty = true; }
+    });
+    const body = h('textarea', {
+      rows: 10,
+      value: note.body || '',
+      placeholder: 'Contenu…',
+      oninput: e => { note.body = e.target.value; editor.dirty = true; }
+    });
+
     const close = () => {
       if (editor?.dirty && (note.title.trim() || note.body.trim())) {
         act({ type: 'saveNote', note: { ...note, ts: Date.now() } });
@@ -155,19 +169,53 @@
       editor = null;
       layer.replaceChildren();
     };
+
+    const moveNote = (opType) => {
+      if (existing) {
+        act({ type: opType, id: existing.id });
+      }
+      editor = null;
+      layer.replaceChildren();
+    };
+
+    const actions = [
+      h('button.pill-btn.solid', { onclick: close }, 'Enregistrer')
+    ];
+
+    if (existing) {
+      if (box === 'notes') {
+        actions.push(
+          h('button.pill-btn', { onclick: () => moveNote('archiveNote') }, 'Archiver'),
+          h('button.pill-btn.warn', { onclick: () => moveNote('trashNote') }, 'Corbeille')
+        );
+      } else if (box === 'notes_arch') {
+        actions.push(
+          h('button.pill-btn', { onclick: () => moveNote('restoreNote') }, 'Restaurer'),
+          h('button.pill-btn.warn', { onclick: () => moveNote('trashNote') }, 'Corbeille')
+        );
+      } else {
+        actions.push(
+          h('button.pill-btn', { onclick: () => moveNote('restoreNote') }, 'Restaurer'),
+          h('button.pill-btn.warn', { onclick: () => moveNote('deleteNote') }, 'Supprimer')
+        );
+      }
+    }
+
     layer.replaceChildren(
       h('div.sheet-backdrop', { onclick: e => { if (e.target === e.currentTarget) close(); } },
         h('div.sheet-panel', {},
           h('div.section-head', {},
-            h('div.kicker', {}, 'Note'),
+            h('div.kicker', {}, box === 'notes_trash' ? 'Note · Corbeille' : box === 'notes_arch' ? 'Note · Archive' : 'Note'),
             h('button.pill-btn', { onclick: close }, 'Fermer')
           ),
-          title, body,
-          h('button.pill-btn.solid', { onclick: close }, 'Enregistrer')
+          title,
+          body,
+          h('div.chips-bar', {}, ...actions)
         )
       )
     );
   }
+
 
   function renderHome(s) {
     const today = L.today();
