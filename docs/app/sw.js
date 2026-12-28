@@ -1,5 +1,5 @@
 /* Réseau d'abord (mises à jour immédiates), cache si hors ligne. */
-const CACHE = 'lifeos-v4';
+const CACHE = 'lifeos-v5';
 const FILES = ['./', './index.html', './style.css', './core.js', './ui.js', './supabase.js', './manifest.webmanifest', './icon-512.png'];
 const BYPASS_PREFIXES = ['/auth/', '/rest/', '/realtime/', '/storage/'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
