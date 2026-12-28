@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -230,9 +232,11 @@ private fun SleepScreen() {
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 2.sp,
                     modifier = Modifier
-                        .border(1.dp, Bw.G4)
+                        .clip(RoundedCornerShape(50))
+                        .background(Bw.G1, RoundedCornerShape(50))
+                        .border(1.dp, Bw.G3, RoundedCornerShape(50))
                         .clickable { callEmergency(ctx, n) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 18.dp, vertical = 12.dp)
                 )
             }
         }
@@ -251,9 +255,11 @@ private fun AppButton(modifier: Modifier = Modifier, name: String, onClick: () -
         letterSpacing = 1.sp,
         textAlign = TextAlign.Center,
         modifier = modifier
-            .border(1.dp, Bw.G3)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Bw.G1, RoundedCornerShape(16.dp))
+            .border(1.dp, Bw.G2, RoundedCornerShape(16.dp))
             .clickable { onClick() }
-            .padding(vertical = 12.dp, horizontal = 8.dp)
+            .padding(vertical = 15.dp, horizontal = 10.dp)
     )
 }
 

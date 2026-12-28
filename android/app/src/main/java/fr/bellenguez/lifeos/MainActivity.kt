@@ -3,13 +3,16 @@ package fr.bellenguez.lifeos
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,14 +22,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -37,15 +45,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -54,14 +65,21 @@ import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         Store.init(this)
-        setContent { Root() }
+        setContent {
+            LifeOSTheme(useDynamicAccent = true) {
+                Root()
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        // si un focus est actif, on n'a rien à faire ici : retour au verrou
         if (Store.focusActive()) {
             startActivity(Intent(this, BlockerActivity::class.java))
         }
@@ -95,8 +113,6 @@ fun App() {
     var refresh by remember { mutableIntStateOf(0) }
     var showPerms by remember { mutableStateOf(false) }
 
-    // Sync : pull au lancement, push (débounce) après chaque édition locale,
-    // et poll toutes les 4 s pour rapatrier les changements faits sur l'ordi (< 5 s).
     var lastLocalEdit by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
         val pulled = withContext(Dispatchers.IO) { Supa.tryPull() }
@@ -111,7 +127,6 @@ fun App() {
     LaunchedEffect(Unit) {
         while (true) {
             delay(4000)
-            // pas de pull pendant qu'on édite (le push en attente gagnerait à partir d'abord)
             if (System.currentTimeMillis() - lastLocalEdit > 2500) {
                 val changed = withContext(Dispatchers.IO) { Supa.pollAndPull() }
                 if (changed) { lastLocalEdit = 0L; refresh++ }
@@ -120,11 +135,7 @@ fun App() {
     }
     val realtimeOwner = remember { Any() }
     DisposableEffect(realtimeOwner) {
-        Supa.startRealtime(realtimeOwner) {
-            // La callback vient d'un thread réseau : l'état Compose est mis à
-            // jour dans la boucle suivante, sans bloquer le socket.
-            refresh++
-        }
+        Supa.startRealtime(realtimeOwner) { refresh++ }
         onDispose { Supa.stopRealtime(realtimeOwner) }
     }
     val markEdit: () -> Unit = { lastLocalEdit = System.currentTimeMillis(); refresh++ }
@@ -132,7 +143,8 @@ fun App() {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Bw.Black)
+            .background(LifePalette.Bg)
+            .windowInsetsPadding(WindowInsets.systemBars)
     ) {
         Header(refresh)
         Box(Modifier.weight(1f)) {
@@ -143,9 +155,14 @@ fun App() {
                 Tab.APPS -> AppsScreen()
                 Tab.STREAK -> StreakScreen(refresh, onChange = markEdit)
             }
-            if (showPerms) PermissionsSheet(onDone = { showPerms = false })
         }
         BottomNav(tab, onSelect = { tab = it })
+    }
+
+    if (showPerms) {
+        LifeBottomSheet(onDismiss = { showPerms = false }) {
+            PermissionsSheet(onDone = { showPerms = false })
+        }
     }
 }
 
@@ -154,7 +171,7 @@ private fun Header(refresh: Int) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 16.dp),
+            .padding(horizontal = Space.lg, vertical = Space.md),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -167,7 +184,9 @@ private fun Header(refresh: Int) {
             fontWeight = FontWeight.Bold,
             letterSpacing = 2.sp,
             modifier = Modifier
-                .border(1.dp, Bw.G3)
+                .clip(RoundedCornerShape(10.dp))
+                .background(LifePalette.Surface)
+                .border(CardBorder, RoundedCornerShape(10.dp))
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
@@ -176,13 +195,14 @@ private fun Header(refresh: Int) {
 
 @Composable
 private fun Divider() {
-    Box(Modifier.fillMaxWidth().height(1.dp).background(Bw.G2))
+    Box(Modifier.fillMaxWidth().height(1.dp).background(LifePalette.Border))
 }
 
 /* ================= NOW ================= */
 @Composable
 private fun NowScreen(refresh: Int, onChange: () -> Unit, onNeedPerms: () -> Unit, goPlan: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); tick++ } }
 
@@ -192,7 +212,7 @@ private fun NowScreen(refresh: Int, onChange: () -> Unit, onNeedPerms: () -> Uni
 
     if (blocks.isEmpty()) {
         Column(
-            Modifier.fillMaxSize().padding(24.dp),
+            Modifier.fillMaxSize().padding(Space.xl),
             verticalArrangement = Arrangement.Center
         ) {
             Label("Rien de planifié")
@@ -206,7 +226,7 @@ private fun NowScreen(refresh: Int, onChange: () -> Unit, onNeedPerms: () -> Uni
                 "C'est toi qui décides ce que tu fais. Planifie tes blocs, puis exécute.",
                 color = Bw.G5, fontSize = 14.sp, lineHeight = 22.sp
             )
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(Space.xl))
             BwButton("Planifier ma journée") { goPlan() }
         }
         return
@@ -214,8 +234,8 @@ private fun NowScreen(refresh: Int, onChange: () -> Unit, onNeedPerms: () -> Uni
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
-            Column(Modifier.padding(20.dp)) {
-                Spacer(Modifier.height(14.dp))
+            Column(Modifier.padding(Space.lg)) {
+                Spacer(Modifier.height(Space.sm))
                 Label(
                     when (cur.mode) {
                         "now" -> "Maintenant"
@@ -232,14 +252,15 @@ private fun NowScreen(refresh: Int, onChange: () -> Unit, onNeedPerms: () -> Uni
                     lineHeight = 34.sp
                 )
                 if (cur.idx >= 0) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(Space.sm))
                     Text(
                         "${blocks[cur.idx].time}  ·  ${blocks[cur.idx].hat.uppercase()}",
                         color = Bw.G5, fontSize = 12.sp, letterSpacing = 2.sp
                     )
                 }
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(Space.xl))
                 BwButton("Entrer en focus", enabled = cur.idx >= 0) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     if (!hasUsageAccess(ctx) || !canOverlay(ctx)) {
                         onNeedPerms()
                     } else {
@@ -253,7 +274,7 @@ private fun NowScreen(refresh: Int, onChange: () -> Unit, onNeedPerms: () -> Uni
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                    .padding(horizontal = Space.lg, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Label("Aujourd'hui")
@@ -269,20 +290,22 @@ private fun NowScreen(refresh: Int, onChange: () -> Unit, onNeedPerms: () -> Uni
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(if (isCurrent) Bw.G1 else Bw.Black)
+                    .background(if (isCurrent) LifePalette.Surface else LifePalette.Bg)
                     .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         Store.setCheck(b.id, !done)
                         onChange()
                     }
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .padding(horizontal = Space.lg, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     Modifier
                         .size(20.dp)
+                        .clip(RoundedCornerShape(6.dp))
                         .then(
                             if (done) Modifier.background(Bw.White)
-                            else Modifier.border(1.dp, Bw.G4)
+                            else Modifier.border(1.dp, Bw.G4, RoundedCornerShape(6.dp))
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -313,12 +336,17 @@ private fun NowScreen(refresh: Int, onChange: () -> Unit, onNeedPerms: () -> Uni
 
 @Composable
 private fun ProgressLine(fraction: Float) {
-    Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(2.dp).background(Bw.G2)) {
-        Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(2.dp).background(Bw.White))
+    Box(Modifier.fillMaxWidth().padding(horizontal = Space.lg).height(3.dp).background(LifePalette.SurfaceHi)) {
+        Box(
+            Modifier
+                .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                .height(3.dp)
+                .background(androidx.compose.material3.MaterialTheme.colorScheme.primary)
+        )
     }
 }
 
-/* ================= PLAN (l'utilisateur décide tout) ================= */
+/* ================= PLAN ================= */
 private const val DAY_TODAY = "today"
 private const val DAY_TOMORROW = "tomorrow"
 private val DAY_TABS = listOf(
@@ -361,16 +389,17 @@ fun PlanScreen(onChange: () -> Unit) {
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
-            Label("Plan — tes blocs, tes règles", modifier = Modifier.padding(20.dp))
-            Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Label("Plan — tes blocs, tes règles", modifier = Modifier.padding(Space.lg))
+            Row(Modifier.padding(horizontal = Space.lg), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 DAY_TABS.forEach { (key, label) ->
                     val active = day == key
                     Box(
                         Modifier
                             .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
                             .then(
                                 if (active) Modifier.background(Bw.White)
-                                else Modifier.border(1.dp, Bw.G3)
+                                else Modifier.background(LifePalette.Surface).border(CardBorder, RoundedCornerShape(10.dp))
                             )
                             .clickable { day = key }
                             .padding(vertical = 10.dp),
@@ -387,21 +416,23 @@ fun PlanScreen(onChange: () -> Unit) {
                 Text(
                     "Tu réorganises la journée en cours. Un bloc NN ne peut pas être retiré ni dégradé.",
                     color = Bw.G4, fontSize = 12.sp, lineHeight = 19.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    modifier = Modifier.padding(horizontal = Space.lg, vertical = 10.dp)
                 )
             }
             if (day == DAY_TOMORROW) {
                 Text(
                     "Routine du soir : planifie demain (${Store.dateKey(1)}). À minuit, ce plan devient ta journée — il prime sur le plan type.",
                     color = Bw.G4, fontSize = 12.sp, lineHeight = 19.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    modifier = Modifier.padding(horizontal = Space.lg, vertical = 10.dp)
                 )
                 if (blocks.isEmpty()) {
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                            .border(1.dp, Bw.G3)
+                            .padding(horizontal = Space.lg)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(LifePalette.Surface)
+                            .border(CardBorder, RoundedCornerShape(14.dp))
                             .clickable { saveBlocks(Schedule.blocksFor(Schedule.dayNameFor(1))) }
                             .padding(vertical = 12.dp),
                         contentAlignment = Alignment.Center
@@ -413,11 +444,18 @@ fun PlanScreen(onChange: () -> Unit) {
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(Space.sm))
         }
         itemsIndexed(blocks) { i, b ->
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 6.dp).border(1.dp, Bw.G2).padding(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier
+                    .padding(horizontal = Space.lg, vertical = 6.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(LifePalette.Surface)
+                    .border(CardBorder, RoundedCornerShape(16.dp))
+                    .padding(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                     OutlinedTextField(
                         value = b.time,
                         onValueChange = { saveBlocks(blocks.toMutableList().also { l -> l[i] = b.copy(time = it) }) },
@@ -433,8 +471,8 @@ fun PlanScreen(onChange: () -> Unit) {
                         textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(Modifier.height(Space.sm))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                     OutlinedTextField(
                         value = b.hat,
                         onValueChange = { saveBlocks(blocks.toMutableList().also { l -> l[i] = b.copy(hat = it) }) },
@@ -447,9 +485,10 @@ fun PlanScreen(onChange: () -> Unit) {
                         "NN", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp,
                         color = if (b.nn) Bw.Black else Bw.G4,
                         modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
                             .then(
                                 if (b.nn) Modifier.background(Bw.White)
-                                else Modifier.border(1.dp, Bw.G3)
+                                else Modifier.background(LifePalette.SurfaceHi).border(CardBorder, RoundedCornerShape(8.dp))
                             )
                             .clickable(enabled = !nnLocked) {
                                 saveBlocks(blocks.toMutableList().also { l -> l[i] = b.copy(nn = !b.nn) })
@@ -460,7 +499,9 @@ fun PlanScreen(onChange: () -> Unit) {
                         Text(
                             "✕", fontSize = 13.sp, color = Bw.G4,
                             modifier = Modifier
-                                .border(1.dp, Bw.G3)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(LifePalette.SurfaceHi)
+                                .border(CardBorder, RoundedCornerShape(8.dp))
                                 .clickable { saveBlocks(blocks.toMutableList().also { l -> l.removeAt(i) }) }
                                 .padding(horizontal = 11.dp, vertical = 7.dp)
                         )
@@ -472,8 +513,10 @@ fun PlanScreen(onChange: () -> Unit) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-                    .border(1.dp, Bw.G3)
+                    .padding(horizontal = Space.lg, vertical = 10.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(LifePalette.Surface)
+                    .border(CardBorder, RoundedCornerShape(14.dp))
                     .clickable { saveBlocks(blocks + Block("09h00–10h00", "", "perso")) }
                     .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
@@ -484,12 +527,12 @@ fun PlanScreen(onChange: () -> Unit) {
         item {
             Spacer(Modifier.height(10.dp))
             Divider()
-            Label("Quotas de la semaine", modifier = Modifier.padding(20.dp))
+            Label("Quotas de la semaine", modifier = Modifier.padding(Space.lg))
         }
         itemsIndexed(goals) { i, g ->
             Row(
-                Modifier.padding(horizontal = 20.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier.padding(horizontal = Space.lg, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(Space.sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
@@ -518,7 +561,9 @@ fun PlanScreen(onChange: () -> Unit) {
                 Text(
                     "✕", fontSize = 13.sp, color = Bw.G4,
                     modifier = Modifier
-                        .border(1.dp, Bw.G3)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(LifePalette.Surface)
+                        .border(CardBorder, RoundedCornerShape(8.dp))
                         .clickable { saveGoals(goals.toMutableList().also { l -> l.removeAt(i) }) }
                         .padding(horizontal = 10.dp, vertical = 7.dp)
                 )
@@ -528,8 +573,10 @@ fun PlanScreen(onChange: () -> Unit) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-                    .border(1.dp, Bw.G3)
+                    .padding(horizontal = Space.lg, vertical = 10.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(LifePalette.Surface)
+                    .border(CardBorder, RoundedCornerShape(14.dp))
                     .clickable { saveGoals(goals + Goal("", 1, "x")) }
                     .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
@@ -567,7 +614,7 @@ fun WhyScreen(refresh: Int, onChange: () -> Unit) {
     )
 
     Column(Modifier.fillMaxSize()) {
-        Label("Pourquoi — arsenal de motivation", modifier = Modifier.padding(20.dp))
+        Label("Pourquoi — arsenal de motivation", modifier = Modifier.padding(Space.lg))
         LazyColumn(Modifier.weight(1f)) {
             if (items.isEmpty()) {
                 item {
@@ -584,19 +631,16 @@ fun WhyScreen(refresh: Int, onChange: () -> Unit) {
             }
         }
         if (addingText) {
-            var text by remember { mutableStateOf("") }
-            Column(Modifier.padding(20.dp)) {
+            LifeBottomSheet(onDismiss = { addingText = false }) {
+                var text by remember { mutableStateOf("") }
+                Label("Nouveau texte", color = Bw.White)
+                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = text, onValueChange = { text = it },
                     modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Bw.White, unfocusedTextColor = Bw.White,
-                        focusedBorderColor = Bw.White, unfocusedBorderColor = Bw.G3,
-                        cursorColor = Bw.White,
-                        focusedContainerColor = Bw.G1, unfocusedContainerColor = Bw.G1
-                    )
+                    colors = bwFieldColors()
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 BwButton("Ajouter", enabled = text.isNotBlank()) {
                     Store.addWhy(JSONObject().put("type", "txt").put("text", text.trim()))
                     addingText = false
@@ -605,10 +649,10 @@ fun WhyScreen(refresh: Int, onChange: () -> Unit) {
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(Space.sm)
         ) {
-            SmallGhost("+ TEXTE", Modifier.weight(1f)) { addingText = !addingText }
+            SmallGhost("+ TEXTE", Modifier.weight(1f)) { addingText = true }
             SmallGhost("+ IMAGE", Modifier.weight(1f)) { imgLauncher.launch(arrayOf("image/*")) }
             SmallGhost("+ VIDÉO", Modifier.weight(1f)) { vidLauncher.launch(arrayOf("video/*")) }
         }
@@ -618,7 +662,12 @@ fun WhyScreen(refresh: Int, onChange: () -> Unit) {
 @Composable
 private fun SmallGhost(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        modifier.border(1.dp, Bw.G3).clickable { onClick() }.padding(vertical = 12.dp),
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(LifePalette.Surface)
+            .border(CardBorder, RoundedCornerShape(12.dp))
+            .clickable { onClick() }
+            .padding(vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(text, color = Bw.G5, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
@@ -629,6 +678,7 @@ private fun SmallGhost(text: String, modifier: Modifier = Modifier, onClick: () 
 @Composable
 fun StreakScreen(refresh: Int, onChange: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val checks = remember(refresh) { Store.checks() }
     val blocks = Schedule.today()
     val hasNn = blocks.any { it.nn }
@@ -636,52 +686,60 @@ fun StreakScreen(refresh: Int, onChange: () -> Unit) {
     val isClosed = remember(refresh) { Store.isDayClosed() }
     val cutoff = remember(refresh) { Store.sleepCutoff() }
 
-    Column(Modifier.fillMaxSize().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(30.dp))
-        Text(
-            "${Store.streak}", color = Bw.White,
-            fontSize = 90.sp, fontWeight = FontWeight.Black
-        )
-        Label("Jours complets consécutifs")
-
-        Spacer(Modifier.height(24.dp))
-
-        // Panneau de choix de l'heure limite de coucher (entre 22h et 23h)
-        Text(
-            "HEURE LIMITE SOMMEIL : $cutoff",
-            color = Bw.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf("22:00", "22:15", "22:30", "22:45", "23:00").forEach { timeOption ->
-                val selected = (timeOption == cutoff)
+    Column(Modifier.fillMaxSize().padding(Space.lg), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(Space.md))
+        LifeCard(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    timeOption,
-                    color = if (selected) Bw.Black else Bw.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .then(
-                            if (selected) Modifier.background(Bw.White)
-                            else Modifier.border(1.dp, Bw.G3)
-                        )
-                        .clickable {
-                            Store.setSleepCutoff(timeOption)
-                            onChange()
-                        }
-                        .padding(vertical = 8.dp)
+                    "${Store.streak}", color = Bw.White,
+                    fontSize = 86.sp, fontWeight = FontWeight.Black
                 )
+                Label("Jours complets consécutifs", color = Bw.G5)
             }
         }
 
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(18.dp))
 
-        // Bouton CLOSE THE DAY
+        LifeCard(modifier = Modifier.fillMaxWidth()) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    "HEURE LIMITE SOMMEIL · $cutoff",
+                    color = Bw.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("22:00", "22:15", "22:30", "22:45", "23:00").forEach { timeOption ->
+                        val selected = (timeOption == cutoff)
+                        Text(
+                            timeOption,
+                            color = if (selected) Bw.Black else Bw.G5,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(50))
+                                .then(
+                                    if (selected) Modifier.background(Bw.White, RoundedCornerShape(50))
+                                    else Modifier.background(LifePalette.SurfaceHi, RoundedCornerShape(50))
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    Store.setSleepCutoff(timeOption)
+                                    onChange()
+                                }
+                                .padding(vertical = 9.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(Space.lg))
+
         BwButton(
             when {
                 isClosed -> "Journée fermée · Sommeil"
@@ -691,6 +749,7 @@ fun StreakScreen(refresh: Int, onChange: () -> Unit) {
             },
             enabled = (isClosed || nnOk) && hasNn
         ) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             if (isClosed) {
                 ctx.startActivity(Intent(ctx, SleepActivity::class.java))
             } else {
@@ -707,13 +766,13 @@ fun StreakScreen(refresh: Int, onChange: () -> Unit) {
             }
         }
 
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(18.dp))
 
-        Column(Modifier.fillMaxWidth().border(1.dp, Bw.G2).padding(16.dp)) {
+        LifeCard(modifier = Modifier.fillMaxWidth()) {
             Text(
-                "• CLOSE THE DAY : validable à tout moment dès que tous les blocs NN sont terminés.\n" +
-                    "• Heure limite : streak +1 si fermé avant $cutoff. Après $cutoff : streak à zéro.\n" +
-                    "• Sommeil immédiat : partage de connexion coupé, applications bloquées jusqu'à 05:00.\n" +
+                "• CLOSE THE DAY : validable dès que tous les blocs NN sont terminés.\n" +
+                    "• Heure limite : streak +1 avant $cutoff. Après $cutoff : streak à zéro.\n" +
+                    "• Sommeil immédiat : apps bloquées jusqu'à 05:00.\n" +
                     "• Réveil préservé : l'alarme du matin sonne normalement.",
                 color = Bw.G5, fontSize = 12.sp, lineHeight = 20.sp
             )
@@ -725,22 +784,19 @@ fun StreakScreen(refresh: Int, onChange: () -> Unit) {
 @Composable
 fun PermissionsSheet(onDone: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    Column(
-        Modifier.fillMaxSize().background(Bw.Black).padding(24.dp),
-        verticalArrangement = Arrangement.Center
-    ) {
+    Column(Modifier.fillMaxWidth()) {
         Text(
             "AUTORISATIONS DE VERROUILLAGE",
             color = Bw.White, fontSize = 18.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(Space.md))
         Text(
             "Pour bloquer le téléphone, LifeOS doit :\n\n" +
                 "1. Voir quelle app est au premier plan (accès aux données d'utilisation)\n" +
                 "2. S'afficher par-dessus les autres apps",
             color = Bw.G5, fontSize = 14.sp, lineHeight = 23.sp
         )
-        Spacer(Modifier.height(26.dp))
+        Spacer(Modifier.height(Space.xl))
         BwButton(
             if (hasUsageAccess(ctx)) "1. Accès utilisation — OK" else "1. Accès utilisation",
             ghost = hasUsageAccess(ctx)
@@ -759,7 +815,7 @@ fun PermissionsSheet(onDone: () -> Unit) {
                 )
             )
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(Space.lg))
         var notif by remember { mutableStateOf(Notifs.enabled()) }
         BwButton(
             if (notif) "Rappels de bloc — activés" else "Rappels de bloc — coupés",
@@ -772,9 +828,9 @@ fun PermissionsSheet(onDone: () -> Unit) {
         Text(
             "Une notif au début de chaque bloc, avec un bouton pour entrer en focus.",
             color = Bw.G4, fontSize = 11.sp, lineHeight = 17.sp,
-            modifier = Modifier.padding(top = 8.dp)
+            modifier = Modifier.padding(top = Space.sm)
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(Space.lg))
         BwButton("Fermer", ghost = true) { onDone() }
     }
 }
@@ -800,8 +856,6 @@ fun AuthScreen(onLogged: () -> Unit) {
                     error = "Compte créé — confirme ton email puis connecte-toi."
                 } else {
                     Store.saveSession(session)
-                    // connexion : on adopte l'état du compte (pas de fusion avec ce
-                    // qu'un autre compte aurait laissé sur cet appareil)
                     withContext(Dispatchers.IO) { Supa.adoptRemote() }
                     onLogged()
                 }
@@ -813,7 +867,6 @@ fun AuthScreen(onLogged: () -> Unit) {
         }
     }
 
-    /** Envoie l'email de réinitialisation ; le nouveau mot de passe se choisit via le lien reçu. */
     fun forgot() {
         if (email.isBlank()) { error = "Entre ton email d'abord."; return }
         busy = true; error = null; notice = null
@@ -831,20 +884,18 @@ fun AuthScreen(onLogged: () -> Unit) {
     }
 
     Column(
-        Modifier.fillMaxSize().background(Bw.Black).padding(24.dp),
+        Modifier
+            .fillMaxSize()
+            .background(LifePalette.Bg)
+            .windowInsetsPadding(WindowInsets.systemBars)
+            .padding(Space.xl),
         verticalArrangement = Arrangement.Center
     ) {
         Text("LIFEOS", color = Bw.White, fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 8.sp)
         Spacer(Modifier.height(6.dp))
         Label("Ton système. Partout.")
         Spacer(Modifier.height(30.dp))
-        val fieldColors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = Bw.White, unfocusedTextColor = Bw.White,
-            focusedBorderColor = Bw.White, unfocusedBorderColor = Bw.G3,
-            cursorColor = Bw.White,
-            focusedContainerColor = Bw.G1, unfocusedContainerColor = Bw.G1,
-            focusedLabelColor = Bw.G5, unfocusedLabelColor = Bw.G4
-        )
+        val fieldColors = bwFieldColors()
         OutlinedTextField(
             value = email, onValueChange = { email = it },
             label = { Text("EMAIL", fontSize = 10.sp, letterSpacing = 2.sp) },
@@ -873,7 +924,7 @@ fun AuthScreen(onLogged: () -> Unit) {
         BwButton("Créer un compte", ghost = true, enabled = !busy && email.isNotBlank() && pass.length >= 6) {
             submit(signup = true)
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(Space.md))
         Text(
             "Mot de passe oublié ?",
             color = Bw.G5, fontSize = 12.sp, textAlign = TextAlign.Center,
@@ -886,10 +937,11 @@ fun AuthScreen(onLogged: () -> Unit) {
     }
 }
 
-/* ================= APPS (liste blanche du focus) ================= */
+/* ================= APPS ================= */
 @Composable
 fun AppsScreen() {
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var refresh by remember { mutableIntStateOf(0) }
     val apps = remember {
         val pm = ctx.packageManager
@@ -903,11 +955,11 @@ fun AppsScreen() {
     val whitelist = remember(refresh) { Store.whitelist() }
 
     Column(Modifier.fillMaxSize()) {
-        Label("Apps autorisées pendant le focus", modifier = Modifier.padding(20.dp))
+        Label("Apps autorisées pendant le focus", modifier = Modifier.padding(Space.lg))
         Text(
             "Coche ce qui doit rester accessible même verrouillé. Chaque coche est une porte de sortie — choisis peu.",
             color = Bw.G4, fontSize = 12.sp, lineHeight = 19.sp,
-            modifier = Modifier.padding(horizontal = 20.dp)
+            modifier = Modifier.padding(horizontal = Space.lg)
         )
         Spacer(Modifier.height(12.dp))
         LazyColumn(Modifier.weight(1f)) {
@@ -917,18 +969,20 @@ fun AppsScreen() {
                     Modifier
                         .fillMaxWidth()
                         .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             Store.toggleWhitelist(pkg)
                             refresh++
                         }
-                        .padding(horizontal = 20.dp, vertical = 13.dp),
+                        .padding(horizontal = Space.lg, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         Modifier
                             .size(20.dp)
+                            .clip(RoundedCornerShape(6.dp))
                             .then(
                                 if (allowed) Modifier.background(Bw.White)
-                                else Modifier.border(1.dp, Bw.G4)
+                                else Modifier.border(1.dp, Bw.G4, RoundedCornerShape(6.dp))
                             ),
                         contentAlignment = Alignment.Center
                     ) {
@@ -960,13 +1014,18 @@ fun AppsScreen() {
 @Composable
 private fun BottomNav(current: Tab, onSelect: (Tab) -> Unit) {
     Divider()
-    Row(Modifier.fillMaxWidth().background(Bw.Black)) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(LifePalette.Bg)
+            .navigationBarsPadding()
+    ) {
         Tab.entries.forEach { t ->
             Box(
                 Modifier
                     .weight(1f)
                     .clickable { onSelect(t) }
-                    .padding(vertical = 16.dp),
+                    .padding(vertical = Space.md),
                 contentAlignment = Alignment.Center
             ) {
                 Text(

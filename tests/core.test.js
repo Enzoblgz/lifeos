@@ -88,7 +88,17 @@ test('closeDay handles valid, missing, and invalid timestamps safely', () => {
   assert.equal(closedLate['valid-' + day], false);
 
   // Invalid / NaN timestamp -> fallback to valid Date.now(), never writes NaN
-  const closedNaN = L.apply(base, [{ type: 'closeDay', at: NaN }], atOnTime);
+  const nowDay = L.today();
+  const baseToday = {
+    streak: 4,
+    streak_audit: nowDay,
+    sleep_cutoff_time: '23:59',
+    events: JSON.stringify([
+      { id: 1002, d: nowDay, t: '08h00', n: 'Sport', nn: true, rec: 'none' }
+    ]),
+    ['checks-' + nowDay]: ['1002']
+  };
+  const closedNaN = L.apply(baseToday, [{ type: 'closeDay', at: NaN }], atOnTime);
   assert.equal(Number.isFinite(closedNaN.closed_day_time), true);
   assert.equal(Number.isFinite(closedNaN.sleep_unlock_time), true);
   assert.equal(Number.isNaN(closedNaN.streak), false);
